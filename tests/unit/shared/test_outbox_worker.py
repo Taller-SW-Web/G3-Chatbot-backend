@@ -1,4 +1,5 @@
 """Tests for OutboxProcessor (SPEC-15 Req. 2, 3)."""
+import logging
 import uuid
 from unittest.mock import AsyncMock
 
@@ -105,6 +106,34 @@ async def test_transient_error_schedules_retry(mock_repos):
     success = await processor.process_one(job)
     assert success is False
     outbox_repo.marcar_reintento.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_transient_error_log_does_not_leak_exception_message(mock_repos, caplog):
+    outbox_repo, order_ref_repo, sales_client = mock_repos
+    secret = "postgresql://user:S3CR3T@db/x"
+    sales_client.notify_payment.side_effect = RuntimeError(f"connection failed: {secret}")
+    processor = OutboxProcessor(outbox_repo, order_ref_repo, sales_client)
+    job = Outbox(
+        id=uuid.uuid4(),
+        type="NOTIFY_SALES_PAYMENT",
+        payload={"order_id": "PED-4"},
+        status="PENDING",
+        attempts=0,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        success = await processor.process_one(job)
+
+    assert success is False
+    outbox_repo.marcar_reintento.assert_awaited_once()
+    for record in caplog.records:
+        assert "S3CR3T" not in record.getMessage()
+        assert "S3CR3T" not in (record.exc_text or "")
+        assert record.exc_info is None
+    assert "S3CR3T" not in caplog.text
+    assert str(job.id) in caplog.text
+    assert "RuntimeError" in caplog.text
 
 
 @pytest.mark.asyncio
