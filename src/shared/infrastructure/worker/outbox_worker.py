@@ -34,6 +34,7 @@ from src.shared.infrastructure.db.models.outbox import Outbox
 from src.shared.infrastructure.persistence.order_ref_postgres_adapter import OrderRefPostgresAdapter
 from src.shared.infrastructure.persistence.outbox_postgres_adapter import OutboxPostgresAdapter
 from src.shared.infrastructure.worker.outbox_handler import HandlerUnavailableError, OutboxTaskHandler
+from src.shared.infrastructure.worker.outbox_loop import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ class OutboxProcessor:
             return await self._handle_retry(job, str(exc))
 
         except Exception as exc:
-            logger.exception("Transient failure on outbox job %s: %s", job.id, exc)
+            logger.error("Transient failure on outbox job %s: %s", job.id, describe_error(exc))
             return await self._handle_retry(job, str(exc))
 
     async def process_pending_batch(self, limit: int = 20) -> int:
