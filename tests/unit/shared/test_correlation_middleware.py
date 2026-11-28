@@ -222,19 +222,22 @@ def test_handled_http_errors_include_the_header_end_to_end():
     assert generated != "invalid"
 
 
-def test_unhandled_500_keeps_the_plain_body_but_adds_the_header():
+def test_unhandled_500_returns_sanitized_problem_with_correlation_id():
     app = FastAPI()
     app.add_middleware(CorrelationMiddleware)
     register_problem_handlers(app)
 
     @app.get("/boom")
     async def boom():
-        raise RuntimeError("boom")
+        raise RuntimeError("fake-secret-291")
 
     client = TestClient(app, raise_server_exceptions=False)
     response = client.get("/boom", headers={"X-Correlation-Id": INCOMING})
 
     assert response.status_code == 500
-    assert response.text == "Internal Server Error"
-    assert response.headers[HEADER] == INCOMING
-    assert "boom" not in response.text
+    assert response.headers["content-type"].startswith("application/problem+json")
+    body = response.json()
+    assert body["code"] == "ERROR_INTERNO"
+    assert body["correlationId"] == INCOMING
+    assert response.headers[HEADER] == body["correlationId"]
+    assert "fake-secret-291" not in response.text

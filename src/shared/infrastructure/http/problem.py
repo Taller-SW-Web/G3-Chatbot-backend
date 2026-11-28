@@ -3,7 +3,7 @@ import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse
 
 from src.shared.domain.module_errors import ModuleUnavailableError
 from src.shared.domain.request_context import correlation_id_var
@@ -93,14 +93,11 @@ def register_problem_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def _unhandled(request: Request, _exc: Exception) -> PlainTextResponse:
-        """Keep Starlette's plain 500 body, but never lose the correlation header.
-
-        This handler is invoked by `ServerErrorMiddleware`, outside
-        `CorrelationMiddleware`; the id travels in the ASGI state for that reason.
-        """
-        headers = {}
-        state = request.scope.get("state")
-        if isinstance(state, dict) and state.get("correlation_id"):
-            headers[CORRELATION_HEADER] = str(state["correlation_id"])
-        return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
+    async def _unhandled(request: Request, _exc: Exception) -> ProblemResponse:
+        """Return a sanitized problem and correlation header outside the middleware."""
+        correlation_id = _correlation_id(request)
+        return ProblemResponse(
+            _body(500, "ERROR_INTERNO", "Internal server error", None, correlationId=correlation_id),
+            status_code=500,
+            headers={CORRELATION_HEADER: correlation_id},
+        )
