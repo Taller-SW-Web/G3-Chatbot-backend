@@ -31,7 +31,7 @@ Dos modos y dos niveles de severidad:
 
 | Check | Severidad | Modo `gate` (post-deploy) | Modo `monitor` (smoke/warm-up) |
 |---|---|---|---|
-| `deployment` (Railway `failure`/`error`) | gate | falla el run | alerta |
+| `deployment` (Railway `failure`/`error`) | gate | falla el run | solo si se informa el estado |
 | `liveness` (`GET /health` = 200 `status=ok`) | gate | falla el run | alerta |
 | `openapi` (`GET /openapi.json` con paths) | gate | falla el run | alerta |
 | `readiness` (`GET /health/ready` 200, `database=up`) | gate | **falla el run** (#285) | alerta |
@@ -47,13 +47,13 @@ Dos modos y dos niveles de severidad:
 
 ### `/health/ready` detrás del gateway
 
-`GatewaySecretMiddleware` solo exime `/health` (`src/shared/infrastructure/
-http/gateway_guard.py`). Mientras `GATEWAY_SHARED_SECRET` no esté configurado
-(#283), `/health/ready` responde directo; cuando se active, el backend directo
-responde `403 GATEWAY_REQUIRED`. El script consulta primero el backend directo
-y, si recibe ese 403, repite la lectura por Kong. Así la verificación funciona
-antes y después de cerrar el acceso directo, sin exponer `/health/ready` y sin
-cambiar `EXEMPT_PATHS`.
+`GatewaySecretMiddleware` solo exime `/health`
+(`src/shared/infrastructure/http/gateway_guard.py`). Mientras
+`GATEWAY_SHARED_SECRET` no esté configurado (#283), `/health/ready` responde
+directo; cuando se active, el backend directo responde `403 GATEWAY_REQUIRED`.
+El script consulta primero el backend directo y, si recibe ese 403, repite la
+lectura por Kong. Así la verificación funciona antes y después de cerrar el
+acceso directo, sin exponer `/health/ready` y sin cambiar `EXEMPT_PATHS`.
 
 ## 3. Decisión sobre `checkSuites` / *Wait for CI*
 
