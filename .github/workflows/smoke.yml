@@ -1,8 +1,12 @@
 name: Daily production smoke
 
-# Complementa a `verify-production.yml`, que corre al terminar cada despliegue del
-# backend. Este workflow vigila el sistema en el tiempo (diario) y cubre lo que el
-# otro no: el catálogo y el frontend.
+# Monitoreo programado del sistema desplegado (#285, #297, #298).
+#
+# A diferencia de `verify-production.yml`, este workflow NO es un gate: corre
+# en modo `monitor`, siempre termina en verde y publica el resultado en el job
+# summary y en la issue de monitoreo. Así un fallo de G6, del frontend o de este
+# mismo workflow no deja el check suite del commit en rojo y no puede bloquear
+# un deployment de Railway ("Wait for CI") (#298).
 on:
   workflow_dispatch:
   schedule:
@@ -11,10 +15,16 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: smoke-production
   cancel-in-progress: true
+
+env:
+  BACKEND_URL: https://g3-chatbot-backend.up.railway.app
+  GATEWAY_URL: https://g3-chatbot-gateway-production.up.railway.app
+  FRONTEND_URL: https://g3-chatbot-frontend.vercel.app
 
 jobs:
   smoke:
@@ -22,18 +32,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - name: Backend /health
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Probe production
+        id: probe
+        # Modo monitor: nunca devuelve exit code 1. `continue-on-error` cubre
+        # además un fallo del propio script para que el monitoreo no bloquee nada.
+        continue-on-error: true
         run: |
-          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 60 \
-            https://g3-chatbot-backend.up.railway.app/health
-      - name: Backend catalog API
+          python3 scripts/ci/production_checks.py verify \
+            --mode monitor \
+            --backend-url "$BACKEND_URL" \
+            --gateway-url "$GATEWAY_URL" \
+            --frontend-url "$FRONTEND_URL" \
+            --report "$RUNNER_TEMP/production-checks.json"
+
+      - name: Open, update or close the production alert issue
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
         run: |
-          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 60 \
-            "https://g3-chatbot-backend.up.railway.app/api/v1/catalogo/productos?pagina=1&tamanio=1" \
-            > /dev/null
-      - name: Frontend
+          python3 scripts/ci/production_checks.py alert \
+            --report "$RUNNER_TEMP/production-checks.json"
+
+      - name: Monitoring never blocks a deployment
+        if: always()
         run: |
-          code=$(curl -sS -o /dev/null -w "%{http_code}" --retry 6 --retry-delay 5 --max-time 30 \
-            https://g3-chatbot-frontend.vercel.app/)
-          echo "frontend HTTP $code"
-          test "$code" = "200"
+          {
+            echo "### Monitoreo no bloqueante"
+            echo
+            echo "Este workflow no es requerido por la rama ni por Railway: el veredicto"
+            echo "queda en el step summary y en la issue 'monitoreo-produccion' (#298)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.probe.outcome }}" != "success" ]; then
+            echo "::warning::El smoke no completó su reporte; revisa los logs de este run."
+          fi
