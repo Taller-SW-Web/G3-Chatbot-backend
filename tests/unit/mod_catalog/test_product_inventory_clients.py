@@ -424,7 +424,6 @@ def test_container_wiring_uses_settings():
 @pytest.mark.parametrize(
     ("status", "code"),
     [
-        (404, "RECURSO_NO_ENCONTRADO"),
         (400, "VALIDACION"),
         (401, "NO_AUTORIZADO"),
         (409, "HTTP_409"),
@@ -445,13 +444,24 @@ async def test_non_json_4xx_keeps_status_and_falls_back_to_a_code(status, code):
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_non_json_4xx_on_inventory_keeps_status():
+async def test_non_json_404_is_unavailable_even_on_a_resource_read():
+    """An HTML 404 is an edge/proxy error page, not "product not found" (#294)."""
+    respx.get(f"{BASE_URL}/productos/prod-1").mock(
+        return_value=httpx.Response(404, text="<html>not found</html>")
+    )
+    with pytest.raises(ModuleUnavailableError):
+        await make_catalog().get_product_detail("prod-1")
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_non_json_404_on_inventory_is_unavailable():
+    """The availability projection is a collection: 404 means upstream is gone (#294)."""
     respx.get(f"{BASE_URL}/inventario/disponibilidad/comercial").mock(
         return_value=httpx.Response(404, text="<html>not found</html>")
     )
-    with pytest.raises(ModuleRequestError) as error:
+    with pytest.raises(ModuleUnavailableError):
         await make_inventory().get_availability(["SKU-1"])
-    assert error.value.status == 404
 
 
 @respx.mock

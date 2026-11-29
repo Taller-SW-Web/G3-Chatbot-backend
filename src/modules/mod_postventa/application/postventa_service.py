@@ -2,7 +2,9 @@
 
 Owns the channel rules that G5 delegates to the caller:
 - customer-token strategy for claims/returns/CSAT;
-- order ownership check for claims (G5 only validates the id format);
+- order ownership + eligibility check for returns (state `ENTREGADO`, 7-day
+  window, mandatory evidence) and ownership check for claims (G5 only
+  validates the id format);
 - local idempotency via `claim_ref` / `return_ref`;
 - G3-facing pagination and response normalization.
 """
@@ -30,6 +32,12 @@ from src.modules.mod_postventa.domain.references import (
     NewClaimReference,
     NewEvidenceReference,
     NewReturnReference,
+)
+from src.modules.mod_postventa.domain.return_eligibility import (
+    DELIVERED_STATE,
+    delivered_at,
+    is_past_return_window,
+    requires_evidence,
 )
 from src.modules.mod_postventa.ports.evidence_port import EvidencePort
 from src.modules.mod_postventa.ports.postventa_port import PostventaPort
@@ -129,6 +137,12 @@ class PostventaService:
                 existing.return_id, holder_token, correlation_id=correlation_id
             )
 
+        # SPEC-21 Req. 1: ownership, `ENTREGADO` and the 7-day window are the
+        # channel's rules; an ineligible request never reaches G5.
+        await self._require_returnable_order(
+            str(payload.get("pedidoId") or ""), holder_token, correlation_id=correlation_id
+        )
+
         normalized = dict(payload)
         normalized["tipo"] = to_g5_return_type(str(normalized.get("tipo") or ""))
         normalized["motivo"] = to_g5_return_reason(str(normalized.get("motivo") or ""))
@@ -137,6 +151,11 @@ class PostventaService:
             for item in normalized.get("evidencias", [])
         ]
         forzar = bool(normalized.pop("forzar", False))
+        # SPEC-21 Req. 2/4: a defect reason without evidence is a 400, not a G5 call.
+        if requires_evidence(str(normalized["motivo"])) and not normalized["evidencias"]:
+            raise PostventaError(
+                "EVIDENCIA_REQUERIDA", "Este motivo exige adjuntar al menos una evidencia."
+            )
         if conversation_id is not None:
             # Commit the draft on its own so a G5 failure keeps it recoverable.
             await self.save_return_draft(
@@ -526,6 +545,45 @@ class PostventaService:
             raise PostventaError(
                 "RECURSO_NO_ENCONTRADO", "No encontré esa conversación en tu cuenta."
             )
+
+    # -- return eligibility (SPEC-21 Req. 1) ---------------------------------------
+
+    async def _require_returnable_order(
+        self, order_id: str, holder_token: str, *, correlation_id: str | None = None
+    ) -> dict[str, Any]:
+        """404 foreign/missing, 409 not `ENTREGADO`, 400 past the 7-day window.
+
+        The delivery date comes from the `ENTREGADO` milestone of the Ventas
+        history. When Ventas publishes no usable timestamp the channel does not
+        guess: G5 still applies its own window and answers `400 PLAZO_VENCIDO`.
+        """
+        if not order_id:
+            raise PostventaError("VALIDACION", "El pedido es obligatorio.")
+        try:
+            order = await self._sales.get_customer_order(
+                order_id, holder_token, correlation_id=correlation_id
+            )
+        except ModuleRequestError as exc:
+            if exc.status in (403, 404):
+                raise PostventaError(
+                    "RECURSO_NO_ENCONTRADO", "No encontré ese pedido en tu cuenta."
+                ) from exc
+            raise
+        except Exception as exc:
+            raise PostventaError(
+                "SERVICIO_NO_DISPONIBLE", "No puedo validar tus pedidos en este momento."
+            ) from exc
+        if str(order.get("estado") or "").strip().upper() != DELIVERED_STATE:
+            raise PostventaError(
+                "PEDIDO_NO_ENTREGADO",
+                "Solo puedes solicitar un cambio o devolución después de la entrega.",
+            )
+        if is_past_return_window(delivered_at(order), self._clock()):
+            raise PostventaError(
+                "PLAZO_VENCIDO",
+                "El plazo de 7 días para solicitar un cambio o devolución de este pedido ya venció.",
+            )
+        return order
 
     # -- duplicate detection -------------------------------------------------------
 
