@@ -56,9 +56,13 @@ Reglas del reporte:
 - `GET <origen>/health` sin credenciales y sin seguir redirecciones; timeout de
   **1,5 s** por servicio (1 s de conexión). Los cuatro se consultan en paralelo,
   así que el endpoint tarda como máximo ~1,5 s.
-- `up`: cualquier respuesta HTTP < 500 (un 401/403/404 demuestra que el servicio
-  responde; no valida contrato ni scopes).
-- `degraded`: 5xx. `unreachable`: error de transporte. `timeout`: sin respuesta.
+- `up`: cualquier respuesta HTTP < 500 (un 401/403, o un 404 JSON, demuestra que
+  el servicio responde; no valida contrato ni scopes).
+- `degraded`: 5xx y también un **404 con `Content-Type: text/html`**: es la
+  página de error de un edge/proxy (por ejemplo "Azure Container App -
+  Unavailable" con el Container App detenido), no una respuesta del servicio.
+  Un 404 JSON sigue contando como `up` (servicio vivo sin ruta `/health`).
+- `unreachable`: error de transporte. `timeout`: sin respuesta.
 - `skipped`: el módulo corre con un fake en proceso (`MODULES_MODE` /
   `<MODULE>_MODE`), así que no hay dependencia real que comprobar.
 - `status` global: `ok` si todas están `up`/`skipped`; `degraded` en otro caso.

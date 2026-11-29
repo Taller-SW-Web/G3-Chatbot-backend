@@ -77,6 +77,55 @@ async def test_reports_each_dependency_without_authentication() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        # A stopped Azure Container App answers with the edge "Unavailable" page.
+        ({"content-type": "text/html; charset=utf-8"}, DEGRADED),
+        ({"content-type": "TEXT/HTML"}, DEGRADED),
+        # A JSON 404 is the service itself: alive, without a `/health` route.
+        ({"content-type": "application/json"}, UP),
+        ({"content-type": "application/problem+json"}, UP),
+        ({}, UP),
+    ],
+)
+@respx.mock
+async def test_a_404_is_degraded_only_when_an_edge_answers_with_html(headers, expected) -> None:
+    for url in (
+        "https://g7.example.com/health",
+        "https://g5.example.com:8080/health",
+        "https://g5-m2.example.com/health",
+    ):
+        respx.get(url).mock(return_value=httpx.Response(200))
+    respx.get("https://g6.example.com/health").mock(
+        return_value=httpx.Response(404, headers=headers)
+    )
+
+    rows = await check_dependencies(_settings())
+
+    products = next(row for row in rows if row["service"] == "products")
+    assert products["status"] == expected
+    assert products["httpStatus"] == 404
+    assert overall_status(rows) == ("degraded" if expected == DEGRADED else "ok")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_auth_rejections_still_prove_the_service_is_alive() -> None:
+    respx.get("https://g7.example.com/health").mock(return_value=httpx.Response(401))
+    respx.get("https://g6.example.com/health").mock(return_value=httpx.Response(403))
+    respx.get("https://g5.example.com:8080/health").mock(return_value=httpx.Response(200))
+    respx.get("https://g5-m2.example.com/health").mock(return_value=httpx.Response(200))
+
+    rows = await check_dependencies(_settings())
+
+    by_service = {row["service"]: row for row in rows}
+    assert by_service["security"]["status"] == UP
+    assert by_service["products"]["status"] == UP
+    assert overall_status(rows) == "ok"
+
+
+@pytest.mark.asyncio
 async def test_skips_modules_running_with_an_in_process_fake() -> None:
     rows = await check_dependencies(_settings(modules_mode="fake"))
 

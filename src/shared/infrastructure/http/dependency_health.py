@@ -8,10 +8,13 @@ without side effects:
 * G5 Ventas (`SALES_BASE_URL`) and G5 M2 Postventa (`POSTVENTA_BASE_URL`).
 
 Each probe is one unauthenticated `GET <origin>/health` with a short timeout.
-Any HTTP answer below 500 counts as `up` (a 401/403/404 still proves the service
-answered); 5xx is `degraded`; transport errors are `unreachable` and a timeout
-is `timeout`. Modules running with an in-process fake are reported as `skipped`
-because no real dependency is being used.
+Any HTTP answer below 500 counts as `up` (a 401/403, or a 404 JSON, still proves
+the service answered); 5xx is `degraded`, and so is a 404 served as HTML
+because that is the error page of an edge/proxy (for example Azure Container
+App "Unavailable" while the app is stopped), not an answer from the service.
+Transport errors are `unreachable` and a timeout is `timeout`. Modules running
+with an in-process fake are reported as `skipped` because no real dependency is
+being used.
 
 The output never includes module URLs, tokens or driver messages: only the
 service name, its group, the effective mode, a status, the HTTP status when
@@ -95,6 +98,19 @@ def _row(
     return row
 
 
+def _is_edge_error_page(response: httpx.Response) -> bool:
+    """A 404 served as HTML comes from an edge/proxy, not from the service.
+
+    A stopped Azure Container App answers `404 text/html` with an "Unavailable"
+    page, so treating every 404 as `up` would report `products: up` while G6 is
+    down. A JSON 404 still means the service is alive without `/health`.
+    """
+    if response.status_code != 404:
+        return False
+    media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    return media_type == "text/html"
+
+
 async def _probe(
     client: httpx.AsyncClient,
     dependency: Dependency,
@@ -123,7 +139,7 @@ async def _probe(
         )
         return _row(dependency, mode=mode, status=UNREACHABLE, latency_ms=_elapsed_ms(started))
 
-    status = DEGRADED if response.status_code >= 500 else UP
+    status = DEGRADED if response.status_code >= 500 or _is_edge_error_page(response) else UP
     return _row(
         dependency,
         mode=mode,
