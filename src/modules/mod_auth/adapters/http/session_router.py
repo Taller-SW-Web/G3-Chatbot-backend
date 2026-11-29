@@ -121,6 +121,23 @@ def _clear_session_cookies(response: Response) -> None:
     response.delete_cookie(CHALLENGE_COOKIE, path=SESSION_COOKIE_PATH)
 
 
+def _with_cleared_session_cookies(error: ProblemError) -> ProblemError:
+    """Carry the `chat_rt`/`chat_chg` deletions on the problem (issue #287).
+
+    FastAPI discards the injected `Response` when the handler raises, so the
+    `Set-Cookie` deletions must travel on the `ProblemError` itself; the problem
+    handler appends them to the response it builds.
+    """
+    cleared = Response()
+    _clear_session_cookies(cleared)
+    error.headers = [
+        (name.decode("latin-1"), value.decode("latin-1"))
+        for name, value in cleared.raw_headers
+        if name == b"set-cookie"
+    ]
+    return error
+
+
 def _account_not_allowed() -> ProblemError:
     return ProblemError(
         403,
@@ -375,16 +392,7 @@ def create_session_router(
         except AccountNotAllowedError:
             # The injected `response` is discarded when a problem is raised, so the
             # cookie deletions travel on the problem itself.
-            error = _account_not_allowed()
-            cleared = Response()
-            cleared.delete_cookie(CHALLENGE_COOKIE, path=SESSION_COOKIE_PATH)
-            cleared.delete_cookie(REFRESH_COOKIE, path=SESSION_COOKIE_PATH)
-            error.headers = [
-                (name.decode("latin-1"), value.decode("latin-1"))
-                for name, value in cleared.raw_headers
-                if name == b"set-cookie"
-            ]
-            raise error from None
+            raise _with_cleared_session_cookies(_account_not_allowed()) from None
         except InvalidTokenError:
             raise ProblemError(401, "TOKEN_INVALIDO", "Invalid token",
                                "Seguridad devolvió un token inválido") from None
@@ -414,9 +422,12 @@ def create_session_router(
         try:
             answer = await sessions.refresh(refresh_token)
         except RefreshInvalidError:
-            _clear_session_cookies(response)
-            raise ProblemError(401, "REFRESCO_INVALIDO", "Invalid refresh",
-                               "Tu sesión terminó, vuelve a iniciar sesión") from None
+            # SPEC-03 Req. 5: a reused/expired refresh closes the session, so the
+            # browser must drop both httpOnly cookies (issue #287).
+            raise _with_cleared_session_cookies(
+                ProblemError(401, "REFRESCO_INVALIDO", "Invalid refresh",
+                             "Tu sesión terminó, vuelve a iniciar sesión")
+            ) from None
         return _open_session_response(response, answer)
 
     @router.post("/logout", response_model=OkResponse, responses=problem_responses(403))
