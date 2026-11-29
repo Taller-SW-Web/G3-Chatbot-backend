@@ -1,38 +1,108 @@
 name: Verify production
 
-# Runs after Railway reports the result of a production deployment, so it never blocks the deploy.
-# It lives outside the CI workflow on purpose: a deploy that waits for CI checks would otherwise
-# wait for this job, while this job waits for the deploy.
+# Verificación post-despliegue (#285, #298). Corre después de que Railway
+# publica el resultado del deployment y NO es un check requerido: no bloquea el
+# merge ni el deploy.
+#
+# Política de fallos:
+# - Checks del despliegue (liveness, OpenAPI, /health/ready, guardia del
+#   gateway): un fallo deja el run en rojo y abre/actualiza la issue de alerta.
+# - Dependencias externas (catálogo/G6, frontend): solo alertan. Un G6 caído no
+#   puede bloquear un deployment ni marcar el commit como fallido (#298).
+# - Si `development` ya avanzó, la verificación de un commit superado se omite:
+#   gana el deployment más nuevo (#298).
 on:
   deployment_status:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  issues: write
+  # Solo para disparar el keep-alive una vez tras un despliegue correcto.
+  actions: write
+
+concurrency:
+  # Un grupo por commit desplegado: un redeploy del mismo commit se serializa y
+  # los checks de otro commit no se cancelan (un check cancelado también puede
+  # dejar el commit en rojo para "Wait for CI").
+  group: verify-production-${{ github.event.deployment.sha || github.sha }}
+  cancel-in-progress: false
+
 env:
   BACKEND_URL: https://g3-chatbot-backend.up.railway.app
+  GATEWAY_URL: https://g3-chatbot-gateway-production.up.railway.app
+  FRONTEND_URL: https://g3-chatbot-frontend.vercel.app
 
 jobs:
   verify:
     name: Verify production
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.deployment.environment == 'chatbot / production' &&
        contains(fromJSON('["success", "failure", "error"]'), github.event.deployment_status.state))
     steps:
-      - name: Fail when the Railway deployment failed
-        if: github.event_name == 'deployment_status' && github.event.deployment_status.state != 'success'
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Skip a deployment superseded by a newer commit
+        id: head
+        if: github.event_name == 'deployment_status'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "::error::Railway deployment of ${GITHUB_SHA::7} ended in '${{ github.event.deployment_status.state }}'."
+          deployed='${{ github.event.deployment.sha }}'
+          head=$(gh api "repos/${GITHUB_REPOSITORY}/commits/development" --jq .sha)
+          echo "development HEAD: ${head}; deployment: ${deployed}"
+          if [ -n "$head" ] && [ "$head" != "$deployed" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deployment de un commit superado (${deployed}); verificación omitida."
+          fi
+
+      - name: Verify production checks
+        id: verify
+        if: steps.head.outputs.superseded != 'true'
+        # El resultado se evalúa después de alertar: primero la evidencia, luego el gate.
+        continue-on-error: true
+        env:
+          DEPLOYMENT_STATE: ${{ github.event.deployment_status.state || 'success' }}
+        run: |
+          python3 --version
+          python3 scripts/ci/production_checks.py verify \
+            --mode gate \
+            --deployment-state "$DEPLOYMENT_STATE" \
+            --backend-url "$BACKEND_URL" \
+            --gateway-url "$GATEWAY_URL" \
+            --frontend-url "$FRONTEND_URL" \
+            --report "$RUNNER_TEMP/production-checks.json"
+
+      - name: Open or update the production alert issue
+        if: steps.head.outputs.superseded != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Nunca falla: una alerta rota no puede tumbar la verificación.
+        continue-on-error: true
+        run: |
+          python3 scripts/ci/production_checks.py alert \
+            --report "$RUNNER_TEMP/production-checks.json"
+
+      - name: Warm the catalog once (fire and forget)
+        if: steps.head.outputs.superseded != 'true' && steps.verify.outcome == 'success'
+        # Fire-and-forget: delega en `warmup.yml` (una sola implementación) y no
+        # espera el resultado. Si G6 tarda en despertar, el keep-alive programado
+        # lo reintenta; esto no puede fallar el gate (#297, #298).
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run warmup.yml --repo "$GITHUB_REPOSITORY" --ref development
+          echo "::notice::Warm-up disparado; el catálogo se calienta en segundo plano."
+
+      - name: Fail when a deployment check failed
+        if: steps.verify.outcome == 'failure' && steps.head.outputs.superseded != 'true'
+        run: |
+          echo "::error::La verificación post-despliegue falló; revisa el summary y la issue de monitoreo."
           exit 1
-
-      - name: Health check responds ok
-        run: |
-          body=$(curl -fsS --retry 5 --retry-delay 10 --retry-all-errors --max-time 20 "$BACKEND_URL/health")
-          echo "GET /health -> $body"
-          test "$(echo "$body" | jq -r .status)" = "ok"
-
-      - name: OpenAPI schema is served
-        run: |
-          paths=$(curl -fsS --retry 3 --retry-delay 5 --max-time 20 "$BACKEND_URL/openapi.json" | jq '.paths | length')
-          echo "OpenAPI paths: $paths"
-          test "$paths" -gt 0
