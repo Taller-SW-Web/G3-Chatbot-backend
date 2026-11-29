@@ -19,6 +19,9 @@ from src.shared.infrastructure.http.dependencies.rate_limiter import (
 )
 from src.shared.infrastructure.http.openapi import problem_responses
 from src.shared.infrastructure.http.problem import ProblemError
+from src.shared.infrastructure.http.uploads import UploadTooLargeError, read_upload_limited
+
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 
 
 def _problem(exc: AttachmentError) -> ProblemError:
@@ -38,6 +41,17 @@ def _rate_key(caller: CallerIdentity | None, request: Request) -> str:
     if caller and caller.anonymous_sid:
         return f"anon:{caller.anonymous_sid}"
     return f"ip:{client_ip(request)}"
+
+
+def _too_large() -> ProblemError:
+    """SPEC-23: over 5 MB is the same `400 ADJUNTO_INVALIDO` as any invalid image."""
+    return _problem(
+        AttachmentError(
+            "ADJUNTO_INVALIDO",
+            "El archivo debe pesar entre 1 byte y 5 MB.",
+            status=400,
+        )
+    )
 
 
 def create_attachment_router(
@@ -73,7 +87,11 @@ def create_attachment_router(
                 headers=[("Retry-After", str(retry_after))],
                 retryAfter=retry_after,
             )
-        content = await archivo.read()
+        # SEC-06: the 5 MB limit is applied before the file is materialized.
+        try:
+            content = await read_upload_limited(archivo, max_bytes=MAX_ATTACHMENT_BYTES)
+        except UploadTooLargeError as exc:
+            raise _too_large() from exc
         try:
             return await service.upload(caller, conversation_id, content)
         except AttachmentError as exc:

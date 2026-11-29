@@ -75,6 +75,11 @@ creación continúa (fail-open, SPEC-19/21) y se registra un `warning` con el
 
 ## Evidencias y borradores (SPEC-19/21)
 
+- `POST /evidencias` aplica el tope de 5 MB **antes** de materializar el archivo
+  (`read_upload_limited` de `shared.infrastructure.http.uploads`): con
+  `UploadFile.size` se rechaza sin leer; sin tamaño declarado, la lectura por
+  bloques aborta al superar el tope. La respuesta sigue siendo
+  `400 EVIDENCIA_INVALIDA` (SEC-06, #289).
 - Al registrar una devolución, las evidencias subidas en esa solicitud se ligan
   a `return_ref.return_id` en la **misma unidad de trabajo** (`evidence.return_id`)
   mediante `EvidencePostgresAdapter.asociar_devolucion`.
