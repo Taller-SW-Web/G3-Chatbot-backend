@@ -132,7 +132,7 @@ jobs:
           {
             echo "# Pruebas de carga frente a los SLO"
             echo
-            echo "SLO: [docs/slo-performance.md](https://github.com/Taller-SW-Web/G3-Chatbot-specs/blob/main/docs/slo-performance.md) · ventana: ${{ inputs.duration }} · commit: ${GITHUB_SHA::7}"
+            echo "SLO: [docs/slo-performance.md](https://github.com/Taller-SW-Web/G3-Chatbot-specs/blob/development/docs/slo-performance.md) · ventana: ${{ inputs.duration }} · commit: ${GITHUB_SHA::7}"
             echo
             cat tests/performance/k6/results/*-report.md
             echo
