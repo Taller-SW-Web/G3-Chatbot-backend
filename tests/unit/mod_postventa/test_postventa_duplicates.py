@@ -10,6 +10,7 @@ from src.modules.mod_postventa.application.postventa_dto import PostventaError
 from src.modules.mod_postventa.application.postventa_service import PostventaService
 from src.shared.domain.request_context import correlation_id_var
 from src.shared.infrastructure.fakes.fake_ventas import FakeSalesPort
+from tests.helpers.ventas_orders import deliver
 
 CUSTOMER = "11111111-1111-1111-1111-111111111111"
 HOLDER = f"fake-access-{CUSTOMER}"
@@ -147,6 +148,7 @@ def test_closed_claim_does_not_count_as_duplicate():
 def test_open_return_with_same_order_reason_and_lines_is_409():
     svc, port, sales = service()
     order = anyio.run(create_order, sales)
+    deliver(sales, order["pedidoId"])
 
     async def run():
         await svc.create_return(
@@ -168,6 +170,7 @@ def test_open_return_with_same_order_reason_and_lines_is_409():
 def test_return_for_another_line_is_not_a_duplicate():
     svc, port, sales = service()
     order = anyio.run(create_order, sales)
+    deliver(sales, order["pedidoId"])
 
     async def run():
         await svc.create_return(
@@ -191,6 +194,7 @@ def test_return_for_another_line_is_not_a_duplicate():
 def test_forzar_true_registers_the_return_anyway():
     svc, port, sales = service()
     order = anyio.run(create_order, sales)
+    deliver(sales, order["pedidoId"])
 
     async def run():
         await svc.create_return(
@@ -221,7 +225,10 @@ class _FailingListPort(FakePostventaPort):
 
 def test_return_listing_failure_is_fail_open_with_the_request_correlation_id(caplog):
     port = _FailingListPort()
-    svc = PostventaService(postventa=port, sales=FakeSalesPort(), return_refs=MemoryRefs())
+    sales = FakeSalesPort()
+    svc = PostventaService(postventa=port, sales=sales, return_refs=MemoryRefs())
+    order = anyio.run(create_order, sales)
+    deliver(sales, order["pedidoId"])
     token = correlation_id_var.set("corr-251-return")
     try:
         with caplog.at_level(
@@ -232,7 +239,7 @@ def test_return_listing_failure_is_fail_open_with_the_request_correlation_id(cap
                 lambda: svc.create_return(
                     customer_id=CUSTOMER,
                     holder_token=HOLDER,
-                    payload=return_payload("PED-2026-00001"),
+                    payload=return_payload(order["pedidoId"]),
                     idempotency_key="return-fail-open",
                 )
             )
@@ -273,7 +280,10 @@ def test_claim_listing_failure_is_fail_open_with_correlation_id(caplog):
 
 def test_duplicate_return_in_position_51_is_detected():
     port = FakePostventaPort()
-    svc = PostventaService(postventa=port, sales=FakeSalesPort(), return_refs=MemoryRefs())
+    sales = FakeSalesPort()
+    svc = PostventaService(postventa=port, sales=sales, return_refs=MemoryRefs())
+    order = anyio.run(create_order, sales)
+    deliver(sales, order["pedidoId"])
 
     async def seed():
         for index in range(50):
@@ -288,7 +298,7 @@ def test_duplicate_return_in_position_51_is_detected():
             )
         target = await port.create_return(
             {
-                "pedidoId": "PED-2026-00051",
+                "pedidoId": order["pedidoId"],
                 "tipo": "DEVOLUCION_DINERO",
                 "motivo": "OTRO",
                 "items": [{"productoId": "P-1", "cantidad": 1}],
@@ -304,7 +314,7 @@ def test_duplicate_return_in_position_51_is_detected():
             lambda: svc.create_return(
                 customer_id=CUSTOMER,
                 holder_token=HOLDER,
-                payload=return_payload("PED-2026-00051"),
+                payload=return_payload(order["pedidoId"]),
                 idempotency_key="return-page-51",
             )
         )
