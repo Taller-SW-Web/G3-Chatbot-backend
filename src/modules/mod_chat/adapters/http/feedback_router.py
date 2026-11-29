@@ -19,6 +19,9 @@ from src.shared.infrastructure.http.dependencies.rate_limiter import (
 )
 from src.shared.infrastructure.http.openapi import idempotency_key_required, problem_responses
 from src.shared.infrastructure.http.problem import ProblemError
+from src.shared.infrastructure.http.uploads import UploadTooLargeError, read_upload_limited
+
+MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 
 
 class ReactionIn(BaseModel):
@@ -41,6 +44,13 @@ def _problem(exc: FeedbackError) -> ProblemError:
         503: "Service unavailable",
     }.get(exc.status, "Feedback error")
     return ProblemError(exc.status, exc.code, title, exc.detail)
+
+
+def _too_large() -> ProblemError:
+    """SPEC-24: over 5 MB is `400 ADJUNTO_INVALIDO`, same as an invalid screenshot."""
+    return _problem(
+        FeedbackError("ADJUNTO_INVALIDO", "La captura debe pesar entre 1 byte y 5 MB.", status=400)
+    )
 
 
 def create_feedback_router(
@@ -108,7 +118,14 @@ def create_feedback_router(
                 headers=[("Retry-After", str(retry_after))],
                 retryAfter=retry_after,
             )
-        content = await captura.read() if captura is not None else None
+        # SEC-06: the 5 MB limit is applied before the screenshot is materialized.
+        if captura is not None:
+            try:
+                content = await read_upload_limited(captura, max_bytes=MAX_SCREENSHOT_BYTES)
+            except UploadTooLargeError as exc:
+                raise _too_large() from exc
+        else:
+            content = None
         try:
             return await service.create_suggestion(
                 caller.customer,

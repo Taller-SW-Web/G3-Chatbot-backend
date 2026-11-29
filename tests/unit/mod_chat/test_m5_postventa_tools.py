@@ -23,6 +23,7 @@ from src.modules.mod_postventa.application.postventa_service import PostventaSer
 from src.shared.application.tools.tool_registry import ExecutionContext, ToolRegistry
 from src.shared.domain.module_errors import ModuleRequestError
 from src.shared.infrastructure.fakes.fake_ventas import FakeSalesPort
+from tests.helpers.ventas_orders import deliver
 
 CUSTOMER = uuid.uuid4()
 OTHER = uuid.uuid4()
@@ -432,6 +433,7 @@ async def test_confirmar_reclamo_foreign_order_does_not_register():
 async def test_confirmar_devolucion_registers_and_returns_the_constancia():
     sales = FakeSalesPort()
     order_id = await _sales_order(sales)
+    deliver(sales, order_id)
     fake = FakePostventaPort()
     service = _service(fake, sales)
     dispatcher = ActionDispatcher(_confirm_registry(service))

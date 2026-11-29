@@ -8,6 +8,7 @@ import anyio
 from src.modules.mod_postventa.adapters.fake_postventa import FakePostventaPort
 from src.modules.mod_postventa.application.postventa_service import PostventaService
 from src.shared.infrastructure.fakes.fake_ventas import FakeSalesPort
+from tests.helpers.ventas_orders import deliver
 
 CUSTOMER = uuid.UUID("11111111-1111-1111-1111-111111111111")
 HOLDER = f"fake-access-{CUSTOMER}"
@@ -86,17 +87,37 @@ class _MemoryRefs:
         return self.rows.get(key)
 
 
+def _create_order_payload(customer: str) -> dict[str, Any]:
+    return {
+        "canal": "CHATBOT",
+        "contacto": {"clienteId": customer, "nombreCompleto": "Ana"},
+        "items": [{"productoId": "P-1", "sku": "SKU-1", "cantidad": 1, "precioUnitario": 10}],
+        "envio": {"distrito": "Miraflores", "costo": 0},
+        "pago": {"total": 10},
+    }
+
+
+async def _delivered_order(sales: FakeSalesPort) -> dict[str, Any]:
+    order = await sales.create_order(
+        _create_order_payload(str(CUSTOMER)), idempotency_key="order-evidence-link"
+    )
+    deliver(sales, order["pedidoId"])
+    return order
+
+
 def test_two_uploaded_evidences_keep_the_return_id():
     conversation_id = uuid.uuid4()
     store = _EvidenceStore({conversation_id: CUSTOMER})
     port = FakePostventaPort()
+    sales = FakeSalesPort()
     service = PostventaService(
         postventa=port,
-        sales=FakeSalesPort(),
+        sales=sales,
         return_refs=_MemoryRefs(),
         evidence=store,
         conversations=_Conversations(store.owners),
     )
+    order = anyio.run(_delivered_order, sales)
 
     async def run():
         first = await service.upload_evidence(
@@ -119,7 +140,7 @@ def test_two_uploaded_evidences_keep_the_return_id():
             customer_id=CUSTOMER,
             holder_token=HOLDER,
             payload={
-                "pedidoId": "PED-2026-00001",
+                "pedidoId": order["pedidoId"],
                 "tipo": "CAMBIO",
                 "motivo": "PRODUCTO_DEFECTUOSO",
                 "items": [{"productoId": "P-1", "cantidad": 1}],
@@ -142,13 +163,15 @@ def test_two_uploaded_evidences_keep_the_return_id():
 def test_duplicate_url_without_conversation_links_only_one_row():
     conversation_id = uuid.uuid4()
     store = _EvidenceStore({conversation_id: CUSTOMER})
+    sales = FakeSalesPort()
     service = PostventaService(
         postventa=FakePostventaPort(),
-        sales=FakeSalesPort(),
+        sales=sales,
         return_refs=_MemoryRefs(),
         evidence=store,
         conversations=_Conversations(store.owners),
     )
+    order = anyio.run(_delivered_order, sales)
 
     async def run():
         for content in (b"png-1", b"png-2"):
@@ -165,7 +188,7 @@ def test_duplicate_url_without_conversation_links_only_one_row():
             customer_id=CUSTOMER,
             holder_token=HOLDER,
             payload={
-                "pedidoId": "PED-2026-00001",
+                "pedidoId": order["pedidoId"],
                 "tipo": "CAMBIO",
                 "motivo": "PRODUCTO_DEFECTUOSO",
                 "items": [{"productoId": "P-1", "cantidad": 1}],
@@ -189,20 +212,22 @@ def test_conversation_id_scopes_evidence_link_to_that_conversation():
     first = _EvidenceRow(uuid.uuid4(), first_conversation, url)
     second = _EvidenceRow(uuid.uuid4(), second_conversation, url)
     store.rows.extend([first, second])
+    sales = FakeSalesPort()
     service = PostventaService(
         postventa=FakePostventaPort(),
-        sales=FakeSalesPort(),
+        sales=sales,
         return_refs=_MemoryRefs(),
         evidence=store,
         conversations=_Conversations(store.owners),
     )
+    order = anyio.run(_delivered_order, sales)
 
     detail = anyio.run(
         lambda: service.create_return(
             customer_id=CUSTOMER,
             holder_token=HOLDER,
             payload={
-                "pedidoId": "PED-2026-00001",
+                "pedidoId": order["pedidoId"],
                 "tipo": "CAMBIO",
                 "motivo": "PRODUCTO_DEFECTUOSO",
                 "items": [{"productoId": "P-1", "cantidad": 1}],

@@ -16,6 +16,7 @@ from src.shared.domain.caller_identity import CallerIdentity
 from src.shared.infrastructure.fakes.fake_ventas import FakeSalesPort
 from src.shared.infrastructure.http.dependencies.auth_guard import require_customer
 from src.shared.infrastructure.http.problem import register_problem_handlers
+from tests.helpers.ventas_orders import deliver
 
 CUSTOMER = uuid.UUID("11111111-1111-1111-1111-111111111111")
 HOLDER = f"fake-access-{CUSTOMER}"
@@ -138,9 +139,11 @@ def test_claim_on_foreign_order_is_404():
 
 def test_create_return_and_list_returns():
     service = _service()
+    order_id = _order(service, key="order-key-returns")
+    deliver(service._sales, order_id)
     client = _app(service)
     body = {
-        "pedidoId": "PED-2026-00001",
+        "pedidoId": order_id,
         "tipo": "CAMBIO",
         "motivo": "TALLA_INCORRECTA",
         "items": [{"productoId": "P-1", "cantidad": 1}],
@@ -396,13 +399,18 @@ class _ClaimRecorder:
         }
 
 
-def _return_body() -> dict:
+def _return_body(
+    pedido_id: str = "PED-2026-00001",
+    *,
+    motivo: str = "TALLA_INCORRECTA",
+    evidencias: list[dict] | None = None,
+) -> dict:
     return {
-        "pedidoId": "PED-2026-00001",
+        "pedidoId": pedido_id,
         "tipo": "CAMBIO",
-        "motivo": "TALLA_INCORRECTA",
+        "motivo": motivo,
         "items": [{"productoId": "P-1", "cantidad": 1}],
-        "evidencias": [],
+        "evidencias": list(evidencias or []),
     }
 
 
@@ -459,3 +467,92 @@ def test_create_claim_passes_conversacion_id_and_never_forwards_it(with_conversa
     assert response.status_code == 201, response.text
     assert recorder.kwargs["conversation_id"] == (conversation_id if with_conversation else None)
     assert "conversacionId" not in recorder.kwargs["payload"]
+
+# -- #284: elegibilidad de la devolución en el borde HTTP ---------------------------
+
+
+def _post_return(client, body, key):
+    return client.post(
+        "/api/v1/devoluciones",
+        headers=_headers({"Idempotency-Key": key}),
+        json=body,
+    )
+
+
+def test_return_on_foreign_order_is_404_and_skips_g5():
+    service = _service()
+    foreign_id = _order(
+        service, customer="22222222-2222-2222-2222-222222222222", key="order-foreign-http"
+    )
+    deliver(service._sales, foreign_id)
+    client = _app(service)
+
+    response = _post_return(client, _return_body(foreign_id), "return-http-foreign")
+
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "RECURSO_NO_ENCONTRADO"
+    assert service._postventa.returns == {}
+
+
+def test_return_on_order_not_delivered_is_409_and_skips_g5():
+    service = _service()
+    order_id = _order(service, key="order-prepared-http")
+    service._sales.orders[order_id]["estado"] = "EN_PREPARACION"
+    client = _app(service)
+
+    response = _post_return(client, _return_body(order_id), "return-http-prepared")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "PEDIDO_NO_ENTREGADO"
+    assert service._postventa.returns == {}
+
+
+def test_return_past_the_seven_day_window_is_400_and_skips_g5():
+    service = _service()
+    order_id = _order(service, key="order-expired-http")
+    deliver(service._sales, order_id, days_ago=9)
+    client = _app(service)
+
+    response = _post_return(client, _return_body(order_id), "return-http-expired")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "PLAZO_VENCIDO"
+    assert service._postventa.returns == {}
+
+
+def test_return_with_defect_reason_without_evidence_is_400_and_skips_g5():
+    service = _service()
+    order_id = _order(service, key="order-defect-http")
+    deliver(service._sales, order_id)
+    client = _app(service)
+
+    response = _post_return(
+        client, _return_body(order_id, motivo="PRODUCTO_DEFECTUOSO"), "return-http-defect"
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "EVIDENCIA_REQUERIDA"
+    assert service._postventa.returns == {}
+
+
+def test_return_on_eligible_order_is_201_and_carries_the_evidence():
+    service = _service()
+    order_id = _order(service, key="order-eligible-http")
+    deliver(service._sales, order_id)
+    client = _app(service)
+
+    response = _post_return(
+        client,
+        _return_body(
+            order_id,
+            motivo="PRODUCTO_DEFECTUOSO",
+            evidencias=[{"tipo": "IMAGEN", "url": "https://g5.example/ev-1.jpg"}],
+        ),
+        "return-http-eligible",
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["pedidoId"] == order_id
+    assert len(body["evidencias"]) == 1
+    assert len(service._postventa.returns) == 1

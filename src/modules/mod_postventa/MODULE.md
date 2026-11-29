@@ -9,8 +9,9 @@
 ## Responsabilidad
 
 Devoluciones, reclamos, carga de evidencias y encuesta CSAT contra G5 M2
-Postventa, con idempotencia local (`claim_ref`, `return_ref`) y validación de
-propiedad del pedido en Ventas. **No** anula pedidos ni reembolsa.
+Postventa, con idempotencia local (`claim_ref`, `return_ref`), validación de
+propiedad del pedido en Ventas y elegibilidad de la devolución (estado
+`ENTREGADO`, 7 días y evidencia). **No** anula pedidos ni reembolsa.
 
 ## Superficie pública
 
@@ -40,6 +41,24 @@ Los listados `GET /devoluciones` y `GET /reclamos` aceptan `page` con
 `1 <= page <= 1000` y `pageSize` hasta 50; una página fuera de rango responde
 `400 VALIDACION` sin consultar la base ni G5 M2 (#255).
 
+## Elegibilidad de la devolución (SPEC-21 Req. 1, 2 y 4)
+
+`POST /devoluciones` aplica la doble barrera **antes** de llamar a G5 M2:
+
+| Caso | Respuesta | G5 |
+|---|---|---|
+| Pedido ajeno o inexistente | `404 RECURSO_NO_ENCONTRADO` | no se llama |
+| Pedido que no está `ENTREGADO` | `409 PEDIDO_NO_ENTREGADO` | no se llama |
+| Entrega con más de 7 días naturales | `400 PLAZO_VENCIDO` | no se llama |
+| Motivo `PRODUCTO_DEFECTUOSO` sin evidencia | `400 EVIDENCIA_REQUERIDA` | no se llama |
+
+La propiedad se comprueba con `get_customer_order` y el token del titular (igual
+que en reclamos). La fecha de entrega sale del hito `ENTREGADO` de
+`historialEstados` (alias `historial` en los fakes); si Ventas no publica una
+fecha utilizable, el canal no bloquea y G5 sigue aplicando su propio plazo. El
+replay con la misma `Idempotency-Key` devuelve la constancia existente sin
+revalidar. Las reglas puras viven en `domain/return_eligibility.py`.
+
 ## Duplicados (SPEC-19/21)
 
 Antes de crear un reclamo o una devolución se consulta el listado real del
@@ -56,6 +75,11 @@ creación continúa (fail-open, SPEC-19/21) y se registra un `warning` con el
 
 ## Evidencias y borradores (SPEC-19/21)
 
+- `POST /evidencias` aplica el tope de 5 MB **antes** de materializar el archivo
+  (`read_upload_limited` de `shared.infrastructure.http.uploads`): con
+  `UploadFile.size` se rechaza sin leer; sin tamaño declarado, la lectura por
+  bloques aborta al superar el tope. La respuesta sigue siendo
+  `400 EVIDENCIA_INVALIDA` (SEC-06, #289).
 - Al registrar una devolución, las evidencias subidas en esa solicitud se ligan
   a `return_ref.return_id` en la **misma unidad de trabajo** (`evidence.return_id`)
   mediante `EvidencePostgresAdapter.asociar_devolucion`.

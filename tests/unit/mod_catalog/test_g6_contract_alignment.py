@@ -111,7 +111,8 @@ async def test_missing_or_incompatible_stock_is_not_obtained(rows):
 
 @pytest.mark.parametrize("upstream,code,expected", [
     (401, "TOKEN_INVALIDO", 503), (403, "SCOPE_INSUFICIENTE", 503),
-    (404, "RECURSO_NO_ENCONTRADO", 404), (429, "RATE_LIMIT_EXCEDIDO", 429),
+    # A collection 404 is upstream unavailability, never "resource not found" (#294).
+    (404, "RECURSO_NO_ENCONTRADO", 503), (429, "RATE_LIMIT_EXCEDIDO", 429),
     (500, "ERROR_INTERNO", 503), (503, "SERVICIO_NO_DISPONIBLE", 503),
 ])
 def test_published_errors_do_not_expire_customer_sessions(upstream, code, expected):
