@@ -75,6 +75,12 @@ Debe responder `HTTP/2 200` con `x-gateway: kong` y `x-request-id`.
    - Verificar que un `X-Forwarded-For` falsificado no evade el rate limit de Kong
      (cubierto en `tests/integration/test_gateway_kong.py`).
 
+> Con el secreto activo, `/health/ready` también queda detrás de la guardia. La
+> verificación post-despliegue (`scripts/ci/production_checks.py`, ver
+> [`monitoreo-despliegues.md`](monitoreo-despliegues.md)) consulta primero el
+> backend directo y, si recibe `403 GATEWAY_REQUIRED`, repite la lectura por Kong:
+> no hace falta eximir la ruta ni exponer el readiness.
+
 ## 3. Rollback
 
 Si el gateway presenta latencia anómala, caídas o problemas de streaming:
