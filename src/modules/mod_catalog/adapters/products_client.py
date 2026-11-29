@@ -5,6 +5,11 @@ search, detail, categories, brands, prices and promotions evaluation.
 Only 2xx bodies are returned as data: 4xx answers raise
 `ModuleRequestError` with the contract `code`, and transport failures
 (timeout/connection/5xx) raise `ModuleUnavailableError` (503 + module).
+A 404 on a *collection* read is not "this row does not exist": the collection
+endpoint is gone (edge/proxy error page, missing route), so it raises
+`ModuleUnavailableError` and the channel answers 503 `SERVICIO_NO_DISPONIBLE`
+instead of blaming the customer's request (#294). Only resource reads
+(`/productos/{id}`, `/precios/skus/{sku}`) keep 404 as a contract answer.
 External `codigo` fields normalize to `code` on the way out.
 
 Contract reference: G6 docs a7778ec, OpenAPI 0.6.0-rc.3 and
@@ -70,7 +75,13 @@ def format_price(value: Decimal | float | int, name: str) -> str:
     return f"{amount:.2f}"
 
 
-def parse_product_body(module: str, status_code: int, body: Any) -> Any:
+def parse_product_body(
+    module: str,
+    status_code: int,
+    body: Any,
+    *,
+    missing_is_unavailable: bool = False,
+) -> Any:
     """Single checkpoint: return 2xx bodies, raise on 4xx, reject the rest.
 
     4xx reads `code` (or legacy `codigo`) from the body; missing codes fall
@@ -78,10 +89,16 @@ def parse_product_body(module: str, status_code: int, body: Any) -> Any:
     here (the base client maps it to `ModuleUnavailableError`). 1xx/3xx are
     unexpected (the client does not follow redirects), so they raise
     `ModuleUnavailableError`, never `ModuleRequestError`.
+
+    `missing_is_unavailable=True` marks a collection read: its 404 cannot be a
+    missing row, so it is upstream unavailability (#294). Resource reads keep
+    the 404 contract answer (`RECURSO_NO_ENCONTRADO`).
     """
     if 200 <= status_code < 300:
         return body
     if 400 <= status_code < 500:
+        if status_code == 404 and missing_is_unavailable:
+            raise ModuleUnavailableError(module, "HTTP 404 on a collection read")
         code = FALLBACK_ERROR_CODES.get(status_code, f"HTTP_{status_code}")
         if isinstance(body, dict):
             code = str(body.get("code", body.get("codigo", code)))
@@ -118,22 +135,36 @@ class ProductsBaseClient(BaseModuleClient):
             raise ModuleUnavailableError(self.module, "service credential rejected")
         return response
 
-    async def _parse_response(self, response: httpx.Response) -> Any:
+    async def _parse_response(
+        self, response: httpx.Response, *, missing_is_unavailable: bool = False
+    ) -> Any:
+        def unavailable(detail: str, cause: Exception | None = None) -> ModuleUnavailableError:
+            error = ModuleUnavailableError(self.module, detail)
+            error.retry_after = response.headers.get("Retry-After")
+            return error
+
         try:
             body = response.json()
         except ValueError as exc:
-            # A non-JSON 4xx (e.g. an HTML 404 from a proxy) is still a
-            # rejected request: keep the status. Anything else is a broken
-            # module answer.
+            if response.status_code == 404:
+                # A 404 without a contract body is an edge/proxy answer (HTML
+                # error page) or a missing route: upstream is broken, not the
+                # requested row (#294). It never becomes `RECURSO_NO_ENCONTRADO`.
+                raise unavailable("HTTP 404 without a JSON contract body", exc) from exc
+            # Any other non-JSON 4xx (e.g. an empty 429 from an edge) keeps its
+            # status: the request was rejected, it is not a data row.
             if 400 <= response.status_code < 500:
                 body = None
             else:
-                raise ModuleUnavailableError(
-                    self.module, f"invalid JSON body: {exc}"
-                ) from exc
+                raise unavailable(f"invalid JSON body: {exc}", exc) from exc
         try:
-            parsed = parse_product_body(self.module, response.status_code, body)
-        except ModuleRequestError as exc:
+            parsed = parse_product_body(
+                self.module,
+                response.status_code,
+                body,
+                missing_is_unavailable=missing_is_unavailable,
+            )
+        except (ModuleRequestError, ModuleUnavailableError) as exc:
             exc.retry_after = response.headers.get("Retry-After")
             raise
         return self.normalize_code(parsed) if isinstance(parsed, dict) else parsed
@@ -194,7 +225,7 @@ class ProductsClient(ProductsBaseClient):
             "GET", "/productos", params=params, correlation_id=correlation_id,
             scope=SCOPE_CATALOG,
         )
-        return await self._parse_response(response)
+        return await self._parse_response(response, missing_is_unavailable=True)
 
     async def get_product_detail(
         self, product_id: str, *, correlation_id: str | None = None
@@ -214,7 +245,9 @@ class ProductsClient(ProductsBaseClient):
         response = await self._request(
             "GET", "/categorias", correlation_id=correlation_id, scope=SCOPE_CATALOG
         )
-        return self._unwrap_list(await self._parse_response(response), "categories")
+        return self._unwrap_list(
+            await self._parse_response(response, missing_is_unavailable=True), "categories"
+        )
 
     async def list_brands(
         self, *, correlation_id: str | None = None
@@ -222,7 +255,9 @@ class ProductsClient(ProductsBaseClient):
         response = await self._request(
             "GET", "/marcas", correlation_id=correlation_id, scope=SCOPE_CATALOG
         )
-        return self._unwrap_list(await self._parse_response(response), "brands")
+        return self._unwrap_list(
+            await self._parse_response(response, missing_is_unavailable=True), "brands"
+        )
 
     async def get_price(
         self, sku: str, *, correlation_id: str | None = None
@@ -251,7 +286,9 @@ class ProductsClient(ProductsBaseClient):
             correlation_id=correlation_id,
             scope=SCOPE_PRICES,
         )
-        return self._unwrap_list(await self._parse_response(response))
+        return self._unwrap_list(
+            await self._parse_response(response, missing_is_unavailable=True)
+        )
 
     async def list_promotions(
         self, *, correlation_id: str | None = None
@@ -262,7 +299,9 @@ class ProductsClient(ProductsBaseClient):
             "GET", "/promociones", params={"canal": "CHATBOT", "vigentes": "true"},
             correlation_id=correlation_id, scope=SCOPE_PROMOTIONS,
         )
-        return self._unwrap_list(await self._parse_response(response))
+        return self._unwrap_list(
+            await self._parse_response(response, missing_is_unavailable=True)
+        )
 
     async def get_recommendations(self, product_id: str, *, correlation_id=None):
         response = await self._request("GET", "/recomendaciones",
@@ -295,7 +334,7 @@ class ProductsClient(ProductsBaseClient):
             "POST", "/promociones/evaluar", json=payload, correlation_id=correlation_id,
             scope=SCOPE_PROMOTIONS_EVALUATE,
         )
-        return await self._parse_response(response)
+        return await self._parse_response(response, missing_is_unavailable=True)
 
     @staticmethod
     def _unwrap_list(payload: Any, envelope: str = "items") -> list[dict[str, Any]]:
