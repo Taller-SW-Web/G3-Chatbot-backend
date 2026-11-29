@@ -87,6 +87,9 @@ Comprobaciones mínimas antes de dar una corrida por válida:
    devuelve `missing_data: ["availability"]`, no `AGOTADO`.
 5. `X-Correlation-Id` de la misma petición coincide en todas las llamadas a
    Productos.
+6. Con G6 caído (404, página HTML del edge o timeout) `GET /api/v1/catalogo/productos`
+   y `/promociones` responden `503 SERVICIO_NO_DISPONIBLE`, nunca
+   `404 RECURSO_NO_ENCONTRADO` (#294).
 
 ## 4. Qué queda pendiente fuera del backend
 
