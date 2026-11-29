@@ -137,6 +137,11 @@ Si el backend no tiene `GATEWAY_SHARED_SECRET` (solo local o un entorno
 cerrado), el header es opcional. Nunca desactives el gateway para exponer
 `/metrics` públicamente.
 
+Kong solo enruta `/api` y `/health` en la configuración actual
+([gateway-kong.md](gateway-kong.md)): si scrapeas a través de Kong, añade una
+ruta para `/metrics`; si no, apunta Prometheus al host del backend y envía el
+header directamente.
+
 ## 6. Alertas mínimas A1–A6
 
 Umbrales de partida; el owner del servicio ajusta el SLO y el canal. Cada alerta
