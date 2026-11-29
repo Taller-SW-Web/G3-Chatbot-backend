@@ -5,6 +5,9 @@ Timeout is 3 s per SPEC-10: stock answers must be live, never assumed.
 Only 2xx rows are returned: 4xx answers raise `ModuleRequestError` with
 the contract `code`, so SPEC-10 tools can tell "not available" apart
 from valid rows.
+Both operations are collection reads: a 404 there is never "this SKU does
+not exist" (missing SKUs answer 200 with no row), so it raises
+`ModuleUnavailableError` and the channel answers 503 (#294).
 
 The module exposes quantities nowhere in 0.5.0: `get_availability`
 returns per-SKU `status` and `verify_quantities` answers per line
@@ -61,7 +64,7 @@ class InventoryClient(ProductsBaseClient):
             correlation_id=correlation_id,
             scope=SCOPE_INVENTORY,
         )
-        rows = await self._parse_response(response)
+        rows = await self._parse_response(response, missing_is_unavailable=True)
         if isinstance(rows, dict):
             rows = rows.get("items")
         if not isinstance(rows, list):
@@ -115,7 +118,7 @@ class InventoryClient(ProductsBaseClient):
             correlation_id=correlation_id,
             scope=SCOPE_INVENTORY,
         )
-        verdicts = await self._parse_response(response)
+        verdicts = await self._parse_response(response, missing_is_unavailable=True)
         if isinstance(verdicts, dict):
             verdicts = verdicts.get("items")
         if not isinstance(verdicts, list):

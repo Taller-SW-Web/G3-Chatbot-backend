@@ -50,6 +50,19 @@ Un fallo inesperado (por ejemplo `IntegrityError`) responde
 excepción y su traza quedan solo en el log interno. Un módulo caído conserva
 `modulo` y `Retry-After`. Nunca se publica `type(exc).__name__` (#255).
 
+Una lectura de **colección** (`/productos`, `/promociones`, `/categorias`,
+`/marcas`, `/precios` y la disponibilidad comercial) nunca responde
+`404 RECURSO_NO_ENCONTRADO` por culpa del proveedor: un `404` de G6, un `404`
+con cuerpo HTML (página de error del proxy/edge) o un timeout se traducen a
+`503 SERVICIO_NO_DISPONIBLE`, con `Retry-After` si G6 lo envía (#294). Solo las
+lecturas de **recurso** conservan su `404` de contrato: el detalle de un
+producto inexistente responde `409 PRODUCTO_NO_DISPONIBLE` y el precio de un SKU
+sin precio vigente deja el precio vacío ("Precio no disponible").
+
+El degradado no inventa datos: si falla el detalle de un producto, la página
+sigue con el resto (`partial`); si falla todo el catálogo, responde `503` para
+que el cliente reintente en lugar de leer "no encontrado".
+
 ## Orden de resultados (SPEC-06)
 
 `GET /catalogo/productos` acepta `orden`: `relevancia` (default), `precio_asc`,
@@ -75,6 +88,7 @@ libre), usando solo marcas y categorías reales del catálogo.
 - Unitarias: `tests/unit/mod_catalog/`
 - Integración: `tests/integration/mod_catalog/`
 - Contrato: endpoint ↔ `docs/openapi.json` (tag `mod-catalog`)
+- Caída de G6 simulada (404, HTML, timeout): `tests/unit/mod_catalog/test_catalog_upstream_unavailable.py`
 
 ## Reglas
 
