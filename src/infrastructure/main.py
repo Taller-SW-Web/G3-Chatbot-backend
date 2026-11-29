@@ -16,6 +16,8 @@ from src.shared.infrastructure.http.correlation import CorrelationMiddleware
 from src.shared.infrastructure.http.dependencies.rate_limiter import provide_rate_limiter
 from src.shared.infrastructure.http.gateway_guard import GatewaySecretMiddleware
 from src.shared.infrastructure.http.health_router import router as health_router
+from src.shared.infrastructure.http.metrics import HttpMetrics, HttpMetricsMiddleware
+from src.shared.infrastructure.http.metrics_router import router as metrics_router
 from src.shared.infrastructure.http.openapi import install_openapi_contract
 from src.shared.infrastructure.http.problem import register_problem_handlers
 from src.shared.infrastructure.http.router_options import RouterOptions
@@ -57,9 +59,15 @@ def create_app(
     register_problem_handlers(app)
     install_openapi_contract(app)
     app.include_router(health_router)
+    app.include_router(metrics_router)
     options = RouterOptions(turn_scope=turn_scope, action_scope=action_scope)
     for module in discover_modules():
         app.include_router(module.build_router(options), prefix=API_PREFIX)
+    # Metrics are per process (counters reset on restart and are aggregated by
+    # Prometheus across replicas). Added last so it wraps the whole stack and
+    # also counts requests rejected by the gateway guard.
+    app.state.metrics = HttpMetrics()
+    app.add_middleware(HttpMetricsMiddleware, metrics=app.state.metrics)
     return app
 
 
