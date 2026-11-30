@@ -5,7 +5,8 @@ Owns the channel rules that G5 delegates to the caller:
 - order ownership + eligibility check for returns (state `ENTREGADO`, 7-day
   window, mandatory evidence) and ownership check for claims (G5 only
   validates the id format);
-- local idempotency via `claim_ref` / `return_ref`;
+- local idempotency via `claim_ref` / `return_ref`, scoped to the caller
+  (another customer's key is a 404, never a replay);
 - G3-facing pagination and response normalization.
 """
 import logging
@@ -131,7 +132,7 @@ class PostventaService:
         conversation_id: uuid.UUID | None = None,
         correlation_id: str | None = None,
     ) -> dict[str, Any]:
-        existing = await self._existing_return(idempotency_key)
+        existing = await self._existing_return(customer_id, idempotency_key)
         if existing is not None:
             return await self._postventa.get_customer_return(
                 existing.return_id, holder_token, correlation_id=correlation_id
@@ -247,7 +248,7 @@ class PostventaService:
         conversation_id: uuid.UUID | None = None,
         correlation_id: str | None = None,
     ) -> dict[str, Any]:
-        existing = await self._existing_claim(idempotency_key)
+        existing = await self._existing_claim(customer_id, idempotency_key)
         if existing is not None:
             return await self._postventa.get_claim(
                 existing.code, holder_token, correlation_id=correlation_id
@@ -766,15 +767,41 @@ class PostventaService:
             rows.append((str(item.get("productoId") or ""), int(item.get("cantidad") or 0)))
         return tuple(sorted(rows))
 
-    async def _existing_return(self, idempotency_key: str) -> Any | None:
+    async def _existing_return(
+        self, customer_id: uuid.UUID, idempotency_key: str
+    ) -> Any | None:
+        """Same customer + same key replays; another customer's key is a 404 (SEC-02, #286).
+
+        The unique key is global in `return_ref`, so a foreign row is never handed
+        back and G5 is never called with the caller's token: existence, ids and
+        state stay hidden from the other tenant.
+        """
         if not idempotency_key or self._return_refs is None:
             return None
-        return await self._return_refs.obtener_por_idempotency_key(idempotency_key)
+        row = await self._return_refs.obtener_por_idempotency_key(idempotency_key)
+        return self._replayable(row, customer_id)
 
-    async def _existing_claim(self, idempotency_key: str) -> Any | None:
+    async def _existing_claim(
+        self, customer_id: uuid.UUID, idempotency_key: str
+    ) -> Any | None:
+        """Same customer + same key replays; another customer's key is a 404 (SEC-02, #286)."""
         if not idempotency_key or self._claim_refs is None:
             return None
-        return await self._claim_refs.obtener_por_idempotency_key(idempotency_key)
+        row = await self._claim_refs.obtener_por_idempotency_key(idempotency_key)
+        return self._replayable(row, customer_id)
+
+    @staticmethod
+    def _replayable(row: Any | None, customer_id: uuid.UUID) -> Any | None:
+        """The row when it belongs to `customer_id`; a controlled 404 otherwise."""
+        if row is None:
+            return None
+        owner = getattr(row, "customer_id", None)
+        if owner is None or str(owner) != str(customer_id):
+            # Same answer as "no such reference": never reveal the other tenant.
+            raise PostventaError(
+                "RECURSO_NO_ENCONTRADO", "No encontré esa solicitud en tu cuenta."
+            )
+        return row
 
     @staticmethod
     def _normalize_page(raw: dict[str, Any], page: int, page_size: int) -> dict[str, Any]:

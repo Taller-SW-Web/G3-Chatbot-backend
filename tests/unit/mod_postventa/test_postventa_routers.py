@@ -20,6 +20,7 @@ from tests.helpers.ventas_orders import deliver
 
 CUSTOMER = uuid.UUID("11111111-1111-1111-1111-111111111111")
 HOLDER = f"fake-access-{CUSTOMER}"
+OTHER_CUSTOMER = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
 
 class MemoryRefs:
@@ -43,7 +44,7 @@ def _service() -> PostventaService:
     )
 
 
-def _app(service: PostventaService) -> TestClient:
+def _app(service: PostventaService, customer: uuid.UUID = CUSTOMER) -> TestClient:
     def provider():
         return service
 
@@ -52,7 +53,7 @@ def _app(service: PostventaService) -> TestClient:
     app.include_router(create_claims_router(provider), prefix="/api/v1")
     app.include_router(create_returns_router(provider), prefix="/api/v1")
     app.include_router(create_csat_router(provider), prefix="/api/v1")
-    app.dependency_overrides[require_customer] = lambda: CallerIdentity(customer_id=CUSTOMER)
+    app.dependency_overrides[require_customer] = lambda: CallerIdentity(customer_id=customer)
     app.dependency_overrides[provider] = lambda: service
     return TestClient(app, raise_server_exceptions=False)
 
@@ -556,3 +557,67 @@ def test_return_on_eligible_order_is_201_and_carries_the_evidence():
     assert body["pedidoId"] == order_id
     assert len(body["evidencias"]) == 1
     assert len(service._postventa.returns) == 1
+
+
+# -- #286: la idempotencia no cruza clientes ---------------------------------------
+
+
+def _foreign_headers(customer: uuid.UUID, key: str) -> dict:
+    return {
+        "Authorization": f"Bearer fake-access-{customer}",
+        "Idempotency-Key": key,
+    }
+
+
+def test_return_replay_with_another_customers_key_is_404_over_http():
+    service = _service()
+    alice_order = _order(service, key="order-alice-http-286")
+    bob_order = _order(service, customer=str(OTHER_CUSTOMER), key="order-bob-http-286")
+    deliver(service._sales, alice_order)
+    deliver(service._sales, bob_order)
+    key = "http-shared-return-286"
+
+    alice = _app(service)
+    created = alice.post(
+        "/api/v1/devoluciones", headers=_headers({"Idempotency-Key": key}),
+        json=_return_body(alice_order),
+    )
+    assert created.status_code == 201, created.text
+
+    bob = _app(service, OTHER_CUSTOMER)
+    replay = bob.post(
+        "/api/v1/devoluciones", headers=_foreign_headers(OTHER_CUSTOMER, key),
+        json=_return_body(bob_order),
+    )
+
+    assert replay.status_code == 404, replay.text
+    assert replay.json()["code"] == "RECURSO_NO_ENCONTRADO"
+    assert created.json()["devolucionId"] not in replay.text
+    assert len(service._postventa.returns) == 1
+
+
+def test_claim_replay_with_another_customers_key_is_404_over_http():
+    service = _service()
+    alice_order = _order(service, key="order-alice-claim-http-286")
+    bob_order = _order(service, customer=str(OTHER_CUSTOMER), key="order-bob-claim-http-286")
+    deliver(service._sales, alice_order)
+    deliver(service._sales, bob_order)
+    key = "http-shared-claim-286"
+
+    alice = _app(service)
+    created = alice.post(
+        "/api/v1/reclamos", headers=_headers({"Idempotency-Key": key}),
+        json={**_claim_body(), "pedidoId": alice_order},
+    )
+    assert created.status_code == 201, created.text
+
+    bob = _app(service, OTHER_CUSTOMER)
+    replay = bob.post(
+        "/api/v1/reclamos", headers=_foreign_headers(OTHER_CUSTOMER, key),
+        json={**_claim_body(), "pedidoId": bob_order},
+    )
+
+    assert replay.status_code == 404, replay.text
+    assert replay.json()["code"] == "RECURSO_NO_ENCONTRADO"
+    assert created.json()["codigoSeguimiento"] not in replay.text
+    assert len(service._postventa.claims) == 1
