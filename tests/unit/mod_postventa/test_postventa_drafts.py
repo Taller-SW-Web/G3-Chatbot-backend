@@ -15,6 +15,7 @@ from src.modules.mod_postventa.application.postventa_service import (
     PostventaService,
 )
 from src.shared.infrastructure.fakes.fake_ventas import FakeSalesPort
+from tests.helpers.ventas_orders import deliver
 
 CUSTOMER = uuid.UUID("11111111-1111-1111-1111-111111111111")
 HOLDER = f"fake-access-{CUSTOMER}"
@@ -58,15 +59,30 @@ class _MemoryRefs:
         return self.rows.get(key)
 
 
-def _service(conversations, clock, port=None):
+def _service(conversations, clock, port=None, sales=None):
     return PostventaService(
         postventa=port or FakePostventaPort(),
-        sales=FakeSalesPort(),
+        sales=sales or FakeSalesPort(),
         return_refs=_MemoryRefs(),
         claim_refs=_MemoryRefs(),
         conversations=conversations,
         clock=clock,
     )
+
+
+async def _delivered_order(sales: FakeSalesPort, clock: _Clock):
+    order = await sales.create_order(
+        {
+            "canal": "CHATBOT",
+            "contacto": {"clienteId": str(CUSTOMER), "nombreCompleto": "Ana"},
+            "items": [{"productoId": "P-1", "sku": "SKU-1", "cantidad": 1, "precioUnitario": 10}],
+            "envio": {"distrito": "Miraflores", "costo": 0},
+            "pago": {"total": 10},
+        },
+        idempotency_key="order-draft",
+    )
+    deliver(sales, order["pedidoId"], at=clock.value - timedelta(hours=1))
+    return order
 
 
 def test_return_draft_survives_reload_and_expires_after_24_hours():
@@ -172,15 +188,17 @@ def test_failed_registration_keeps_the_return_draft_and_success_clears_it():
     conversation_id = uuid.uuid4()
     conversations = _Conversations({conversation_id: CUSTOMER})
     clock = _Clock(datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc))
+    sales = FakeSalesPort()
+    order = anyio.run(_delivered_order, sales, clock)
     payload = {
-        "pedidoId": "PED-2026-00003",
+        "pedidoId": order["pedidoId"],
         "tipo": "CAMBIO",
         "motivo": "TALLA_INCORRECTA",
         "items": [{"productoId": "P-1", "cantidad": 1}],
         "evidencias": [],
     }
 
-    failing = _service(conversations, clock, port=_FailingCreatePort())
+    failing = _service(conversations, clock, port=_FailingCreatePort(), sales=sales)
     with pytest.raises(TimeoutError):
         anyio.run(
             lambda: failing.create_return(
@@ -192,7 +210,7 @@ def test_failed_registration_keeps_the_return_draft_and_success_clears_it():
             )
         )
 
-    reloaded = _service(conversations, clock)
+    reloaded = _service(conversations, clock, sales=sales)
     assert anyio.run(
         lambda: reloaded.get_return_draft(
             conversation_id=conversation_id, customer_id=CUSTOMER

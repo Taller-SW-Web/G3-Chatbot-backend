@@ -19,6 +19,7 @@ class StubService:
     def __init__(self):
         self.error = None
         self.reactions = []
+        self.suggestions = []
 
     async def react(self, caller, message_id, reaction):
         if self.error:
@@ -29,6 +30,7 @@ class StubService:
     async def create_suggestion(self, customer_id, **kwargs):
         if self.error:
             raise self.error
+        self.suggestions.append(kwargs)
         return {"sugerenciaId": str(uuid.uuid4()), "codigoSeguimiento": "SUG-ABC12345"}
 
 
@@ -135,6 +137,45 @@ async def test_sixth_suggestion_in_the_hour_is_429():
         )
     assert res.status_code == 429
     assert res.json()["code"] == "DEMASIADAS_SOLICITUDES"
+
+
+@pytest.mark.asyncio
+async def test_screenshot_over_five_megabytes_is_400_before_the_service():
+    service = StubService()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_with(service)), base_url="http://test"
+    ) as client:
+        res = await client.post(
+            "/api/v1/sugerencias",
+            headers={"Idempotency-Key": "big-shot"},
+            data={
+                "tipo": "Bug", "titulo": "Título", "descripcion": "Suficiente texto.",
+                "correoContacto": "ana@example.com",
+            },
+            files={"captura": ("grande.png", b"x" * (5 * 1024 * 1024 + 1), "image/png")},
+        )
+    assert res.status_code == 400, res.text
+    assert res.json()["code"] == "ADJUNTO_INVALIDO"
+    assert service.suggestions == []
+
+
+@pytest.mark.asyncio
+async def test_suggestion_with_a_small_screenshot_still_returns_201():
+    service = StubService()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_with(service)), base_url="http://test"
+    ) as client:
+        res = await client.post(
+            "/api/v1/sugerencias",
+            headers={"Idempotency-Key": "small-shot"},
+            data={
+                "tipo": "Bug", "titulo": "Título", "descripcion": "Suficiente texto.",
+                "correoContacto": "ana@example.com",
+            },
+            files={"captura": ("captura.png", b"x" * 512, "image/png")},
+        )
+    assert res.status_code == 201, res.text
+    assert service.suggestions[0]["screenshot"] == b"x" * 512
 
 
 @pytest.mark.asyncio

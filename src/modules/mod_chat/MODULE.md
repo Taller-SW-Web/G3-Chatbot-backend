@@ -52,6 +52,10 @@ la base de datos (#255).
 
 - Hasta 3 imágenes por mensaje y 10 `PENDING` por conversación; `image/jpeg`,
   `image/png` e `image/webp`, máx. 5 MB.
+- El límite de 5 MB se aplica **antes** de materializar el archivo
+  (`read_upload_limited` de `shared.infrastructure.http.uploads`): con
+  `UploadFile.size` se rechaza sin leer y, si el tamaño no está disponible, la
+  lectura por bloques aborta al superar el tope (SEC-06, #289).
 - El tipo se detecta por firma binaria, se elimina EXIF/GPS, se acota a 2048 px
   y se genera una miniatura de 320 px (`PillowImageProcessor`).
 - `AttachmentStorage` es un puerto con adaptador local privado
