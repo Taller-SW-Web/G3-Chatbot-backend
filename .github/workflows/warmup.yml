@@ -2,32 +2,71 @@ name: Catalog warm-up
 
 # G6 (Productos) escala a cero: la primera llamada tras un periodo idle tarda
 # más que el timeout del backend y el catálogo devuelve 503. Este ping cada
-# 5 minutos pega al catálogo del backend (busca, precios y disponibilidad en
-# G6) con reintentos, así la primera carga real encuentra la cadena caliente.
+# 5 minutos pega al catálogo por el gateway (busca en G6) para que la primera
+# carga real encuentre la cadena caliente (#297).
+#
+# Reglas de este workflow (#298):
+# - Solo `schedule` y `workflow_dispatch`: NO corre por cada
+#   `deployment_status` de cualquier servicio. El warm-up inmediato tras un
+#   deploy vive en `verify-production.yml`, una sola vez y sin bloquear.
+# - Es monitoreo: nunca termina en rojo. Si el catálogo no responde, abre o
+#   actualiza la issue `monitoreo-produccion`; así un G6 caído no bloquea un
+#   deployment de Railway ("Wait for CI").
+# - No cierra la issue cuando vuelve a estar bien: el cierre lo hace el smoke
+#   diario, que verifica el sistema completo.
 on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
-  # Railway publica deployment_status en cada despliegue; así el catálogo
-  # queda caliente inmediatamente después de un deploy, no 5 min después.
-  deployment_status:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: catalog-warmup
   cancel-in-progress: true
 
+env:
+  BACKEND_URL: https://g3-chatbot-backend.up.railway.app
+  GATEWAY_URL: https://g3-chatbot-gateway-production.up.railway.app
+
 jobs:
   warm:
     name: Catalog keep-alive
-    if: github.event_name != 'deployment_status' || github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Catálogo del backend
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Warm the catalog
+        id: warm
+        continue-on-error: true
         run: |
-          curl -fsS --retry 4 --retry-delay 15 --retry-all-errors --max-time 60 \
-            "https://g3-chatbot-backend.up.railway.app/api/v1/catalogo/productos?pagina=1&tamanio=1" \
-            > /dev/null
+          python3 scripts/ci/production_checks.py verify \
+            --mode monitor \
+            --checks catalog \
+            --backend-url "$BACKEND_URL" \
+            --gateway-url "$GATEWAY_URL" \
+            --report "$RUNNER_TEMP/warmup.json"
+
+      - name: Alert when the catalog does not answer (#297)
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+        run: |
+          python3 scripts/ci/production_checks.py alert \
+            --no-close-on-ok \
+            --report "$RUNNER_TEMP/warmup.json"
+
+      - name: Keep-alive never blocks a deployment
+        if: always()
+        run: |
+          if [ "${{ steps.warm.outcome }}" != "success" ]; then
+            echo "::warning::El warm-up no completó su reporte; se reintenta en 5 minutos."
+          fi
+          echo "Warm-up best effort: un fallo de G6 no bloquea despliegues (#298)." >> "$GITHUB_STEP_SUMMARY"
