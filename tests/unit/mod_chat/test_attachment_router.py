@@ -21,10 +21,12 @@ ADJUNTO = uuid.uuid4()
 class StubService:
     def __init__(self):
         self.error = None
+        self.uploads = 0
 
     async def upload(self, caller, conversation_id, content):
         if self.error:
             raise self.error
+        self.uploads += 1
         return {
             "adjuntoId": str(ADJUNTO),
             "mimeType": "image/png",
@@ -92,6 +94,38 @@ async def test_invalid_attachment_is_400(tmp_path):
         )
     assert res.status_code == 400
     assert res.json()["code"] == "ADJUNTO_INVALIDO"
+
+
+@pytest.mark.asyncio
+async def test_attachment_over_five_megabytes_is_400_before_the_service(tmp_path):
+    service = StubService()
+    storage = LocalAttachmentStorage(tmp_path, public_base_url="http://t/api/v1", secret="s")
+    oversized = b"x" * (5 * 1024 * 1024 + 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_with(service, storage)), base_url="http://test"
+    ) as client:
+        res = await client.post(
+            f"/api/v1/chat/conversaciones/{CONVERSATION}/adjuntos",
+            files={"archivo": ("grande.png", oversized, "image/png")},
+        )
+    assert res.status_code == 400, res.text
+    assert res.json()["code"] == "ADJUNTO_INVALIDO"
+    assert service.uploads == 0
+
+
+@pytest.mark.asyncio
+async def test_attachment_up_to_five_megabytes_still_returns_201(tmp_path):
+    service = StubService()
+    storage = LocalAttachmentStorage(tmp_path, public_base_url="http://t/api/v1", secret="s")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_with(service, storage)), base_url="http://test"
+    ) as client:
+        res = await client.post(
+            f"/api/v1/chat/conversaciones/{CONVERSATION}/adjuntos",
+            files={"archivo": ("foto.png", b"x" * 1024 * 1024, "image/png")},
+        )
+    assert res.status_code == 201, res.text
+    assert service.uploads == 1
 
 
 @pytest.mark.asyncio

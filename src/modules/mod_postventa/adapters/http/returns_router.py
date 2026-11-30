@@ -18,9 +18,15 @@ from src.shared.infrastructure.http.dependencies.jwt_validator import get_bearer
 from src.shared.infrastructure.http.openapi import idempotency_key_required, problem_responses
 from src.shared.infrastructure.http.pagination import MAX_PAGE
 from src.shared.infrastructure.http.problem import ProblemError
+from src.shared.infrastructure.http.uploads import UploadTooLargeError, read_upload_limited
 
 MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
 ALLOWED_EVIDENCE_TYPES = {"image/jpeg", "image/png", "image/webp", "application/pdf"}
+
+
+def _invalid_evidence(detail: str) -> ProblemError:
+    """SPEC-21: any invalid evidence answers `400 EVIDENCIA_INVALIDA`."""
+    return ProblemError(status=400, code="EVIDENCIA_INVALIDA", title="Invalid evidence", detail=detail)
 
 
 class ReturnsServicePort(Protocol):
@@ -75,20 +81,14 @@ def create_returns_router(service_provider: Callable[..., ReturnsServicePort]) -
     ) -> EvidenceResponse:
         content_type = (file.content_type or "").lower()
         if content_type not in ALLOWED_EVIDENCE_TYPES:
-            raise ProblemError(
-                status=400,
-                code="EVIDENCIA_INVALIDA",
-                title="Invalid evidence",
-                detail="El archivo debe ser JPG, PNG, WEBP o PDF.",
-            )
-        content = await file.read()
-        if not content or len(content) > MAX_EVIDENCE_BYTES:
-            raise ProblemError(
-                status=400,
-                code="EVIDENCIA_INVALIDA",
-                title="Invalid evidence",
-                detail="El archivo debe pesar entre 1 byte y 5 MB.",
-            )
+            raise _invalid_evidence("El archivo debe ser JPG, PNG, WEBP o PDF.")
+        # SEC-06: the 5 MB limit is applied before the file is materialized.
+        try:
+            content = await read_upload_limited(file, max_bytes=MAX_EVIDENCE_BYTES)
+        except UploadTooLargeError as exc:
+            raise _invalid_evidence("El archivo debe pesar entre 1 byte y 5 MB.") from exc
+        if not content:
+            raise _invalid_evidence("El archivo debe pesar entre 1 byte y 5 MB.")
         try:
             raw = await service.upload_evidence(
                 holder_token=get_bearer_token(request),
