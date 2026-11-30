@@ -3,7 +3,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.modules.mod_auth.adapters.http.session_router import create_session_router
+from src.modules.mod_auth.adapters.http.session_router import (
+    SESSION_COOKIE_PATH,
+    create_session_router,
+)
 from src.modules.mod_auth.application.manage_session_use_case import (
     InvalidCredentialsError,
     RefreshInvalidError,
@@ -411,13 +414,21 @@ def test_refresh_with_valid_cookie_rotates_session():
 
 
 def test_refresh_with_reused_token_clears_cookies_and_closes_session():
-    """SPEC-03 Req. 5 - Scenario: Refresh invalido o reutilizado."""
+    """SPEC-03 Req. 5 - Scenario: Refresh invalido o reutilizado (issue #287)."""
     sessions = FakeSessions({"refresh": RefreshInvalidError()})
     client = make_client(sessions)
     client.cookies.set("chat_rt", "ref-old")
+    client.cookies.set("chat_chg", "chg-old")
     res = client.post(BASE + "/refresh", headers=CSRF)
     assert res.status_code == 401
     assert res.json()["code"] == "REFRESCO_INVALIDO"
+    # The injected response is discarded by the problem handler: the deletions
+    # must travel on the 401 itself so the browser drops the httpOnly cookies.
+    cookies = res.headers.get_list("set-cookie")
+    assert any(c.startswith("chat_rt=") and "Max-Age=0" in c for c in cookies), cookies
+    assert any(c.startswith("chat_chg=") and "Max-Age=0" in c for c in cookies), cookies
+    # The deletion must target the same path the cookie was set with.
+    assert all(f"Path={SESSION_COOKIE_PATH}" in c for c in cookies), cookies
 
 
 def test_logout_clears_cookies_even_when_security_is_down():
