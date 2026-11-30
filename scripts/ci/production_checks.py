@@ -170,8 +170,10 @@ def _check_liveness(backend: str, correlation_id: str) -> Check:
     return Check("liveness", OK, "GET /health -> 200 status=ok")
 
 
-def _check_openapi(backend: str, correlation_id: str) -> Check:
-    response = fetch(f"{backend}/openapi.json", correlation_id)
+def _check_openapi(backend: str, gateway: str, correlation_id: str) -> Check:
+    # Con `GATEWAY_SHARED_SECRET` activo (#283), `/openapi.json` directo es 403;
+    # el gateway publica la misma ruta y la guardia no se relaja (#308).
+    response = _public_read(backend, gateway, "/openapi.json", correlation_id)
     body = response.json()
     paths = len(body.get("paths", {})) if isinstance(body, dict) else 0
     if response.status != 200 or paths == 0:
@@ -278,7 +280,7 @@ def run_checks(
     else:
         probes = {
             "liveness": lambda: _check_liveness(backend, correlation_id),
-            "openapi": lambda: _check_openapi(backend, correlation_id),
+            "openapi": lambda: _check_openapi(backend, gateway, correlation_id),
             "readiness": lambda: _check_readiness(backend, gateway, correlation_id),
             "catalog": lambda: _check_catalog(backend, gateway, correlation_id),
             "gateway_guard": lambda: _check_gateway_guard(backend, correlation_id),

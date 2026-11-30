@@ -113,6 +113,22 @@ def test_readiness_is_read_through_the_gateway_when_direct_access_is_closed(monk
     assert report.verdict == "ok"
 
 
+def test_openapi_is_read_through_the_gateway_when_direct_access_is_closed(monkeypatch) -> None:
+    """Con la guardia activa (#283), el contrato se lee por Kong (#308)."""
+    http = _healthy(**{
+        f"{BACKEND}/openapi.json": _json(403, {"code": "GATEWAY_REQUIRED"}),
+        f"{GATEWAY}/openapi.json": _json(200, {"paths": {"/health": {}, "/api/v1/pedidos": {}}}),
+    })
+    monkeypatch.setattr(pc, "fetch", http)
+
+    report = _run(http)
+
+    openapi = _check(report, "openapi")
+    assert openapi.status == pc.OK
+    assert "2 paths" in openapi.detail
+    assert report.verdict == "ok"
+
+
 def test_catalog_outage_alerts_but_never_blocks_the_deployment(monkeypatch) -> None:
     """Un G6 caído es una dependencia: alerta, no gate (#298)."""
     monkeypatch.setattr(pc, "fetch", _healthy(**{
