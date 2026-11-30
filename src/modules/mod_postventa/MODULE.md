@@ -9,9 +9,9 @@
 ## Responsabilidad
 
 Devoluciones, reclamos, carga de evidencias y encuesta CSAT contra G5 M2
-Postventa, con idempotencia local (`claim_ref`, `return_ref`), validación de
-propiedad del pedido en Ventas y elegibilidad de la devolución (estado
-`ENTREGADO`, 7 días y evidencia). **No** anula pedidos ni reembolsa.
+Postventa, con idempotencia local por cliente (`claim_ref`, `return_ref`),
+validación de propiedad del pedido en Ventas y elegibilidad de la devolución
+(estado `ENTREGADO`, 7 días y evidencia). **No** anula pedidos ni reembolsa.
 
 ## Superficie pública
 
@@ -40,6 +40,15 @@ al módulo.
 Los listados `GET /devoluciones` y `GET /reclamos` aceptan `page` con
 `1 <= page <= 1000` y `pageSize` hasta 50; una página fuera de rango responde
 `400 VALIDACION` sin consultar la base ni G5 M2 (#255).
+
+## Idempotencia por cliente (SPEC-19/21, SEC-02)
+
+`Idempotency-Key` se resuelve por `(customer_id, clave)`: el replay solo
+devuelve la referencia del **mismo** cliente. Si la clave pertenece a otro
+cliente, la respuesta es `404 RECURSO_NO_ENCONTRADO` (idéntica a una clave
+desconocida, sin ids ni estado ajenos) y no se llama a G5 M2 ni a Ventas (#286).
+La unicidad de `return_ref.idempotency_key` / `claim_ref.idempotency_key` sigue
+siendo global en la base; el filtro de pertenencia se aplica antes de guardar.
 
 ## Elegibilidad de la devolución (SPEC-21 Req. 1, 2 y 4)
 
