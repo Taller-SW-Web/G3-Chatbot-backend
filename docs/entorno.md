@@ -123,6 +123,10 @@ defecto) deja el envío al worker del outbox: `POST /pago` solo encola y un SMTP
 lento no bloquea la compra. Solo si el worker está deshabilitado se activa
 `NOTIFICATION_SEND_INLINE=true` como fallback documentado.
 
+Los endpoints de diagnóstico (`/health/dependencies`) y las métricas
+(`/metrics`), con sus alertas mínimas, están en
+[observabilidad](operacion/observabilidad.md).
+
 ### Reloj y tokens de G7
 
 El validador local de tokens aplica un **leeway de 60 s** (`JWT_LEEWAY_SECONDS` en

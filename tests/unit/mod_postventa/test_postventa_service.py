@@ -8,6 +8,7 @@ from src.modules.mod_postventa.adapters.fake_postventa import FakePostventaPort
 from src.modules.mod_postventa.application.postventa_dto import PostventaError
 from src.modules.mod_postventa.application.postventa_service import PostventaService
 from src.shared.infrastructure.fakes.fake_ventas import FakeSalesPort
+from tests.helpers.ventas_orders import deliver
 
 
 class MemoryRefs:
@@ -122,8 +123,11 @@ def test_claim_on_foreign_order_is_hidden():
 
 def test_return_is_idempotent_and_normalizes_pages():
     service = _service()
+    sales = service._sales
+    order = anyio.run(_create_order, sales)
+    deliver(sales, order["pedidoId"])
     payload = {
-        "pedidoId": "PED-2026-00001",
+        "pedidoId": order["pedidoId"],
         "tipo": "CAMBIO",
         "motivo": "TALLA_INCORRECTA",
         "items": [{"productoId": "P-1", "cantidad": 1}],
@@ -321,6 +325,7 @@ def test_claim_and_return_refs_are_committed():
     uow = _Uow()
     service._uow = uow
     order = anyio.run(_create_order, service._sales)
+    deliver(service._sales, order["pedidoId"])
 
     async def run():
         await service.create_claim(

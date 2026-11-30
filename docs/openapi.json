@@ -8079,6 +8079,26 @@
         ]
       }
     },
+    "/health/dependencies": {
+      "get": {
+        "description": "Read-only report of G7/G6/G5; always 200 so it cannot fail a deployment.\n\nWith `GATEWAY_SHARED_SECRET` configured this path is not exempt from the\ngateway guard, so an operator needs the `X-Gateway-Secret` header. The body\nnever carries module URLs, tokens or driver messages (backend#295).",
+        "operationId": "dependencies_health_dependencies_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Dependencies",
+        "tags": [
+          "health"
+        ]
+      }
+    },
     "/health/ready": {
       "get": {
         "description": "Readiness: 200 only when the database answers `SELECT 1`, 503 otherwise.",
@@ -8094,6 +8114,28 @@
           }
         },
         "summary": "Ready",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "description": "Expose counters and the latency histogram in Prometheus text format 0.0.4.",
+        "operationId": "metrics_metrics_get",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Metrics",
         "tags": [
           "health"
         ]

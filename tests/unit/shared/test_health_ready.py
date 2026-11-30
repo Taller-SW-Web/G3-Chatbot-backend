@@ -6,6 +6,8 @@ from fastapi import FastAPI
 from src.shared.infrastructure.config.settings import Settings, get_settings
 from src.shared.infrastructure.db.connection import get_session
 from src.shared.infrastructure.http.health_router import router
+from src.shared.infrastructure.http.metrics import HttpMetrics
+from src.shared.infrastructure.http.metrics_router import router as metrics_router
 
 
 class FakeSession:
@@ -53,6 +55,19 @@ async def test_liveness_never_touches_the_database():
     res = await _get(_app(session), "/health")
     assert res.status_code == 200
     assert session.statements == []
+
+
+@pytest.mark.asyncio
+async def test_health_readiness_and_metrics_are_served_together():
+    app = _app(FakeSession())
+    app.state.metrics = HttpMetrics()
+    app.include_router(metrics_router)
+
+    assert (await _get(app, "/health")).status_code == 200
+    assert (await _get(app, "/health/ready")).status_code == 200
+    metrics = await _get(app, "/metrics")
+    assert metrics.status_code == 200
+    assert metrics.headers["content-type"].startswith("text/plain")
 
 
 @pytest.mark.asyncio

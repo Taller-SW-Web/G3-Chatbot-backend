@@ -1,4 +1,10 @@
-"""Liveness (`/health`, no database) and readiness (`/health/ready`, `SELECT 1`) probes."""
+"""Liveness (`/health`), readiness (`/health/ready`) and dependency probes.
+
+`/health` never touches the database, `/health/ready` runs `SELECT 1`, and
+`/health/dependencies` reports G7/G6/G5 read-only with short timeouts. Only
+readiness can fail the deployment; the dependency report always answers 200 so a
+degraded external module can never mark the whole channel as down.
+"""
 import logging
 
 from fastapi import APIRouter, Depends
@@ -9,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.shared.infrastructure.config.settings import get_settings
 from src.shared.infrastructure.db.connection import get_session
 from src.shared.infrastructure.di.registry import registry
+from src.shared.infrastructure.http.dependency_health import check_dependencies, overall_status
 
 logger = logging.getLogger(__name__)
 
@@ -48,3 +55,19 @@ async def ready(session: AsyncSession = Depends(get_session)):
         logger.error("Readiness check failed: %s", type(exc).__name__)
         return JSONResponse(status_code=503, content={"status": "unavailable", "database": "down"})
     return {"status": "ok", "database": "up"}
+
+
+@router.get("/health/dependencies")
+async def dependencies() -> JSONResponse:
+    """Read-only report of G7/G6/G5; always 200 so it cannot fail a deployment.
+
+    With `GATEWAY_SHARED_SECRET` configured this path is not exempt from the
+    gateway guard, so an operator needs the `X-Gateway-Secret` header. The body
+    never carries module URLs, tokens or driver messages (backend#295).
+    """
+    rows = await check_dependencies()
+    return JSONResponse(
+        status_code=200,
+        content={"status": overall_status(rows), "dependencies": rows},
+        headers={"Cache-Control": "no-store"},
+    )
