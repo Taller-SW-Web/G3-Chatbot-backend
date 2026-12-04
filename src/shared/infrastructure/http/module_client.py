@@ -4,6 +4,7 @@ Switching mock<->real is config-only: point `*_BASE_URL` at Prism/respx or the
 real module. The typed clients are built on top of this.
 """
 from src.shared.infrastructure.config.settings import Settings, get_settings
+from src.shared.infrastructure.http.apim import apim_headers
 from src.shared.infrastructure.http.base_client import BaseModuleClient
 
 
@@ -19,8 +20,16 @@ def provide_module_client(module: str, settings: Settings | None = None) -> Base
         base_url, timeout_seconds = wiring[module]
     except KeyError:
         raise ValueError(f"unknown module {module!r} (security/products/sales/dispatch)") from None
-    client = BaseModuleClient(base_url=base_url, timeout_seconds=timeout_seconds)
+    # G7 only: the subscription key and the direct fallback never reach G5/G6/G2.
+    is_security = module == "security"
+    client = BaseModuleClient(
+        base_url=base_url,
+        timeout_seconds=timeout_seconds,
+        default_headers=apim_headers(settings.security_subscription_key) if is_security else None,
+        fallback_base_url=settings.security_fallback_base_url if is_security else None,
+    )
     client.module = module
+    client.unavailable_on_429 = is_security
     return client
 
 

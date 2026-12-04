@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from src.shared.domain.module_errors import ModuleUnavailableError
+from src.shared.infrastructure.http.apim import apim_headers
 from src.shared.infrastructure.http.base_client import BaseModuleClient
 from src.shared.infrastructure.http.security_client import parse_security_body
 
@@ -22,6 +23,7 @@ CLOCK_SKEW_SECONDS = 60
 
 class SecurityServiceTokenProvider(BaseModuleClient):
     module = "security"
+    unavailable_on_429 = True
 
     def __init__(
         self,
@@ -31,13 +33,21 @@ class SecurityServiceTokenProvider(BaseModuleClient):
         timeout_seconds: float = 5.0,
         client: httpx.AsyncClient | None = None,
         clock=time.monotonic,
+        subscription_key: str | None = None,
+        fallback_base_url: str | None = None,
     ):
         if not client_secret.strip():
             raise ValueError(
                 "SECURITY_CLIENT_SECRET is required: set it in the environment "
                 "(see .env.template); there is no code default."
             )
-        super().__init__(base_url=base_url, timeout_seconds=timeout_seconds, client=client)
+        super().__init__(
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            client=client,
+            default_headers=apim_headers(subscription_key),
+            fallback_base_url=fallback_base_url,
+        )
         self.client_id = client_id
         self.client_secret = client_secret
         self._clock = clock

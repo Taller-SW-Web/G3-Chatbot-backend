@@ -95,7 +95,14 @@ class Settings:
     assistant_name: str = "Botleta"
     # Module base URLs (ADR-0017): mock or real, switched by config without code changes.
     security_base_url: str = "http://localhost:4010"
+    # G7 sits behind Azure API Management: `SECURITY_BASE_URL` points at the gateway and
+    # `SECURITY_FALLBACK_BASE_URL` at the old direct URL, retried once on 5xx/transport errors.
+    security_fallback_base_url: str = ""
+    # APIM subscription key, sent as `Ocp-Apim-Subscription-Key` on G7 calls only.
+    # Secret: `repr=False` keeps it out of logs and tracebacks.
+    security_subscription_key: str = field(default="", repr=False)
     # `iss` claim the Seguridad access tokens must carry (real service: its full /auth URL).
+    # It stays on the old Render issuer: tokens keep their `iss` behind APIM.
     security_expected_issuer: str = DEFAULT_SECURITY_ISSUER
     products_base_url: str = "http://localhost:4011"
     sales_base_url: str = "http://localhost:4012"
@@ -338,6 +345,8 @@ class Settings:
         for module, (name, url) in module_urls.items():
             if self.module_mode(module) == "http":
                 urls[name] = url
+        if self.module_mode("security") == "http" and self.security_fallback_base_url:
+            urls["SECURITY_FALLBACK_BASE_URL"] = self.security_fallback_base_url
         if self.module_mode("sales") == "http":
             urls["POSTVENTA_BASE_URL"] = self.postventa_base_url
         for name, url in urls.items():
@@ -351,6 +360,17 @@ class Settings:
 def _origins(name: str, default: str) -> tuple[str, ...]:
     raw = os.getenv(name, default)
     return tuple(origin.strip().rstrip("/").lower() for origin in raw.split(",") if origin.strip())
+
+
+def _optional_http_url(name: str) -> str:
+    """Empty when unset; otherwise an absolute http(s) URL without trailing slash."""
+    value = os.getenv(name, "").strip().rstrip("/")
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{name} must be an absolute http(s) URL")
+    return value
 
 
 def _is_local_url(url: str) -> bool:
@@ -463,6 +483,8 @@ def _build_settings(app_role: str = "api") -> Settings:
         security_base_url=os.getenv("SECURITY_BASE_URL", "http://localhost:4010").strip().rstrip("/"),
         security_expected_issuer=os.getenv("SECURITY_EXPECTED_ISSUER", DEFAULT_SECURITY_ISSUER).strip() or DEFAULT_SECURITY_ISSUER,
         security_client_secret=os.getenv("SECURITY_CLIENT_SECRET", "").strip(),
+        security_subscription_key=os.getenv("SECURITY_SUBSCRIPTION_KEY", "").strip(),
+        security_fallback_base_url=_optional_http_url("SECURITY_FALLBACK_BASE_URL"),
         security_client_id=os.getenv("SECURITY_CLIENT_ID", "modulo-chatbot").strip() or "modulo-chatbot",
         products_base_url=os.getenv("PRODUCTS_BASE_URL", "http://localhost:4011").strip().rstrip("/"),
         sales_base_url=(sales_base := os.getenv("SALES_BASE_URL", "http://localhost:4012").strip().rstrip("/")),
