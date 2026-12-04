@@ -80,14 +80,14 @@ class Settings:
     # Exact origins allowed to call the mutating session endpoints (CSRF check, ADR-0023).
     allowed_origins: tuple[str, ...] = ("http://localhost:3000",)
     # Shared secret injected by Kong (X-Gateway-Secret) to block direct public backend access (#256).
-    gateway_shared_secret: str = ""
+    gateway_shared_secret: str = field(default="", repr=False)
     # LLM (ADR-0005). The key may be empty: the provider fails lazily, with LLMUnavailableError, when used.
     llm_provider: str = "openai"
     llm_model: str = "gpt-6-luna"
     llm_temperature: float = 0.6
     llm_max_tokens: int = 1024
     llm_timeout_seconds: float = 15.0
-    llm_api_key: str | None = None
+    llm_api_key: str | None = field(default=None, repr=False)
     llm_vision_enabled: bool = True
     # Reasoning effort sent to the model; "none" keeps tools and temperature available.
     llm_reasoning_effort: str = "none"
@@ -111,7 +111,7 @@ class Settings:
     dispatch_base_url: str = "http://localhost:4013"
     # Seguridad client secret (ADR-0017/A3). No code default: SecurityClient
     # refuses to start without it (set SECURITY_CLIENT_SECRET, see .env.template).
-    security_client_secret: str = ""
+    security_client_secret: str = field(default="", repr=False)
     # OAuth client id this integration authenticates as for service tokens (A3).
     security_client_id: str = "modulo-chatbot"
     # In-process module fakes for deployed environments without real
@@ -154,7 +154,7 @@ class Settings:
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
-    smtp_password: str = ""
+    smtp_password: str = field(default="", repr=False)
     smtp_sender: str = "Botleta <no-reply@g3-chatbot.local>"
     smtp_starttls: bool = True
     smtp_timeout_seconds: float = 10.0
@@ -195,7 +195,7 @@ class Settings:
     # a real deployment must never hold a payment for an artificial delay.
     payment_simulator_latency_enabled: bool = False
     # HMAC key for the OTP hashes. Never a real secret in development.
-    phone_otp_secret: str = DEV_PHONE_OTP_SECRET
+    phone_otp_secret: str = field(default=DEV_PHONE_OTP_SECRET, repr=False)
     phone_otp_ttl_seconds: int = 300
     phone_otp_max_attempts: int = 3
     phone_otp_max_sends: int = 3
@@ -209,11 +209,11 @@ class Settings:
     allow_local_attachments: bool = False
     attachment_storage_path: str = "var/attachments"
     supabase_url: str = ""
-    supabase_service_key: str = ""
+    supabase_service_key: str = field(default="", repr=False)
     attachment_bucket: str = "chat-attachments"
     attachment_storage_timeout_seconds: float = 10.0
     attachment_public_base_url: str = "http://localhost:8000/api/v1"
-    attachment_signing_secret: str = DEV_ATTACHMENT_SECRET
+    attachment_signing_secret: str = field(default=DEV_ATTACHMENT_SECRET, repr=False)
     attachment_signed_url_ttl_seconds: int = 300
     attachment_max_images_per_turn: int = 6
     attachment_cleanup_interval_seconds: float = 3600.0
