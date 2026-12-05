@@ -80,14 +80,14 @@ class Settings:
     # Exact origins allowed to call the mutating session endpoints (CSRF check, ADR-0023).
     allowed_origins: tuple[str, ...] = ("http://localhost:3000",)
     # Shared secret injected by Kong (X-Gateway-Secret) to block direct public backend access (#256).
-    gateway_shared_secret: str = ""
+    gateway_shared_secret: str = field(default="", repr=False)
     # LLM (ADR-0005). The key may be empty: the provider fails lazily, with LLMUnavailableError, when used.
     llm_provider: str = "openai"
     llm_model: str = "gpt-6-luna"
     llm_temperature: float = 0.6
     llm_max_tokens: int = 1024
     llm_timeout_seconds: float = 15.0
-    llm_api_key: str | None = None
+    llm_api_key: str | None = field(default=None, repr=False)
     llm_vision_enabled: bool = True
     # Reasoning effort sent to the model; "none" keeps tools and temperature available.
     llm_reasoning_effort: str = "none"
@@ -95,7 +95,14 @@ class Settings:
     assistant_name: str = "Botleta"
     # Module base URLs (ADR-0017): mock or real, switched by config without code changes.
     security_base_url: str = "http://localhost:4010"
+    # G7 sits behind Azure API Management: `SECURITY_BASE_URL` points at the gateway and
+    # `SECURITY_FALLBACK_BASE_URL` at the old direct URL, retried once on 5xx/transport errors.
+    security_fallback_base_url: str = ""
+    # APIM subscription key, sent as `Ocp-Apim-Subscription-Key` on G7 calls only.
+    # Secret: `repr=False` keeps it out of logs and tracebacks.
+    security_subscription_key: str = field(default="", repr=False)
     # `iss` claim the Seguridad access tokens must carry (real service: its full /auth URL).
+    # It stays on the old Render issuer: tokens keep their `iss` behind APIM.
     security_expected_issuer: str = DEFAULT_SECURITY_ISSUER
     products_base_url: str = "http://localhost:4011"
     sales_base_url: str = "http://localhost:4012"
@@ -104,7 +111,7 @@ class Settings:
     dispatch_base_url: str = "http://localhost:4013"
     # Seguridad client secret (ADR-0017/A3). No code default: SecurityClient
     # refuses to start without it (set SECURITY_CLIENT_SECRET, see .env.template).
-    security_client_secret: str = ""
+    security_client_secret: str = field(default="", repr=False)
     # OAuth client id this integration authenticates as for service tokens (A3).
     security_client_id: str = "modulo-chatbot"
     # In-process module fakes for deployed environments without real
@@ -147,7 +154,7 @@ class Settings:
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
-    smtp_password: str = ""
+    smtp_password: str = field(default="", repr=False)
     smtp_sender: str = "Botleta <no-reply@g3-chatbot.local>"
     smtp_starttls: bool = True
     smtp_timeout_seconds: float = 10.0
@@ -188,7 +195,7 @@ class Settings:
     # a real deployment must never hold a payment for an artificial delay.
     payment_simulator_latency_enabled: bool = False
     # HMAC key for the OTP hashes. Never a real secret in development.
-    phone_otp_secret: str = DEV_PHONE_OTP_SECRET
+    phone_otp_secret: str = field(default=DEV_PHONE_OTP_SECRET, repr=False)
     phone_otp_ttl_seconds: int = 300
     phone_otp_max_attempts: int = 3
     phone_otp_max_sends: int = 3
@@ -202,11 +209,11 @@ class Settings:
     allow_local_attachments: bool = False
     attachment_storage_path: str = "var/attachments"
     supabase_url: str = ""
-    supabase_service_key: str = ""
+    supabase_service_key: str = field(default="", repr=False)
     attachment_bucket: str = "chat-attachments"
     attachment_storage_timeout_seconds: float = 10.0
     attachment_public_base_url: str = "http://localhost:8000/api/v1"
-    attachment_signing_secret: str = DEV_ATTACHMENT_SECRET
+    attachment_signing_secret: str = field(default=DEV_ATTACHMENT_SECRET, repr=False)
     attachment_signed_url_ttl_seconds: int = 300
     attachment_max_images_per_turn: int = 6
     attachment_cleanup_interval_seconds: float = 3600.0
@@ -338,6 +345,8 @@ class Settings:
         for module, (name, url) in module_urls.items():
             if self.module_mode(module) == "http":
                 urls[name] = url
+        if self.module_mode("security") == "http" and self.security_fallback_base_url:
+            urls["SECURITY_FALLBACK_BASE_URL"] = self.security_fallback_base_url
         if self.module_mode("sales") == "http":
             urls["POSTVENTA_BASE_URL"] = self.postventa_base_url
         for name, url in urls.items():
@@ -351,6 +360,17 @@ class Settings:
 def _origins(name: str, default: str) -> tuple[str, ...]:
     raw = os.getenv(name, default)
     return tuple(origin.strip().rstrip("/").lower() for origin in raw.split(",") if origin.strip())
+
+
+def _optional_http_url(name: str) -> str:
+    """Empty when unset; otherwise an absolute http(s) URL without trailing slash."""
+    value = os.getenv(name, "").strip().rstrip("/")
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{name} must be an absolute http(s) URL")
+    return value
 
 
 def _is_local_url(url: str) -> bool:
@@ -463,6 +483,8 @@ def _build_settings(app_role: str = "api") -> Settings:
         security_base_url=os.getenv("SECURITY_BASE_URL", "http://localhost:4010").strip().rstrip("/"),
         security_expected_issuer=os.getenv("SECURITY_EXPECTED_ISSUER", DEFAULT_SECURITY_ISSUER).strip() or DEFAULT_SECURITY_ISSUER,
         security_client_secret=os.getenv("SECURITY_CLIENT_SECRET", "").strip(),
+        security_subscription_key=os.getenv("SECURITY_SUBSCRIPTION_KEY", "").strip(),
+        security_fallback_base_url=_optional_http_url("SECURITY_FALLBACK_BASE_URL"),
         security_client_id=os.getenv("SECURITY_CLIENT_ID", "modulo-chatbot").strip() or "modulo-chatbot",
         products_base_url=os.getenv("PRODUCTS_BASE_URL", "http://localhost:4011").strip().rstrip("/"),
         sales_base_url=(sales_base := os.getenv("SALES_BASE_URL", "http://localhost:4012").strip().rstrip("/")),

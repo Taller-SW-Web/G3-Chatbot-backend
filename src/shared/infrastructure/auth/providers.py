@@ -40,6 +40,8 @@ def provide_security_client(
             client_id=settings.security_client_id,
             client_secret=secret,
             timeout_seconds=settings.security_timeout_seconds,
+            subscription_key=settings.security_subscription_key,
+            fallback_base_url=settings.security_fallback_base_url,
         )
         if secret
         else None
@@ -48,6 +50,8 @@ def provide_security_client(
         base_url=settings.security_base_url,
         timeout_seconds=settings.security_timeout_seconds,
         service_token_provider=service_token_provider,
+        subscription_key=settings.security_subscription_key,
+        fallback_base_url=settings.security_fallback_base_url,
     )
 
 
@@ -67,6 +71,8 @@ def provide_access_token_validator(settings: Settings | None = None) -> AccessTo
     return JwksTokenValidator(
         security_base_url=settings.security_base_url,
         expected_issuer=settings.security_expected_issuer,
+        subscription_key=settings.security_subscription_key,
+        fallback_base_url=settings.security_fallback_base_url,
     )
 
 
@@ -83,4 +89,6 @@ def provide_service_token_provider(settings: Settings | None = None):
         client_id=settings.security_client_id,
         client_secret=secret,
         timeout_seconds=settings.security_timeout_seconds,
+        subscription_key=settings.security_subscription_key,
+        fallback_base_url=settings.security_fallback_base_url,
     )

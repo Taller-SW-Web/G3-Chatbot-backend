@@ -144,6 +144,7 @@
             "anyOf": [
               {
                 "contentMediaType": "application/octet-stream",
+                "format": "binary",
                 "type": "string"
               },
               {
@@ -182,6 +183,7 @@
         "properties": {
           "archivo": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "Archivo",
             "type": "string"
           }
@@ -208,6 +210,7 @@
           },
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
