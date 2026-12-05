@@ -8,6 +8,7 @@ an unauthenticated client cannot force a download per request. A cached copy
 keeps serving while the JWKS endpoint is down; with no cache, a transport
 failure surfaces as `ModuleUnavailableError` (503 at the edge).
 """
+import logging
 import time
 from collections.abc import Callable
 from typing import Any, cast
@@ -22,6 +23,9 @@ from src.shared.application.ports.token_validator_port import (
     InvalidTokenError,
 )
 from src.shared.domain.module_errors import ModuleUnavailableError
+from src.shared.infrastructure.http.apim import apim_headers
+
+logger = logging.getLogger(__name__)
 
 EXPECTED_ISSUER = "auth-service"
 EXPECTED_TOKEN_TYPE = "acceso"
@@ -95,8 +99,13 @@ class JwksTokenValidator(AccessTokenValidatorPort):
         clock: Callable[[], float] = time.monotonic,
         ttl_seconds: float = JWKS_TTL_SECONDS,
         min_force_refresh_seconds: float = MIN_FORCE_REFRESH_SECONDS,
+        subscription_key: str | None = None,
+        fallback_base_url: str | None = None,
     ):
         self._base_url = security_base_url.rstrip("/")
+        self._headers = apim_headers(subscription_key)
+        fallback = (fallback_base_url or "").strip().rstrip("/")
+        self._fallback_base_url = fallback if fallback and fallback != self._base_url else None
         self._expected_issuer = expected_issuer
         self._clock = clock
         self._ttl_seconds = ttl_seconds
@@ -130,12 +139,8 @@ class JwksTokenValidator(AccessTokenValidatorPort):
         fresh = bool(self._keys) and (now - self._fetched_at) < self._ttl_seconds
         if fresh and not force_refresh:
             return dict(self._keys)
-        url = self._base_url + JWKS_PATH
         try:
-            async with httpx.AsyncClient(timeout=JWKS_TIMEOUT_SECONDS) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                document = response.json()
+            document = await self._download_jwks()
         except Exception:
             if self._keys:
                 return dict(self._keys)
@@ -143,3 +148,30 @@ class JwksTokenValidator(AccessTokenValidatorPort):
         self._keys = {k["kid"]: k for k in document.get("keys", []) if k.get("kid")}
         self._fetched_at = now
         return dict(self._keys)
+
+    async def _download_jwks(self) -> dict:
+        """GET the JWKS from the primary URL; one retry on the fallback for 5xx/transport errors."""
+        bases = [self._base_url] + ([self._fallback_base_url] if self._fallback_base_url else [])
+        last_error: Exception | None = None
+        async with httpx.AsyncClient(timeout=JWKS_TIMEOUT_SECONDS, headers=self._headers) as client:
+            for index, base in enumerate(bases):
+                try:
+                    response = await client.get(base + JWKS_PATH)
+                    response.raise_for_status()
+                    return response.json()
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    last_error = exc
+                    if status in (401, 403):
+                        # Typically a missing/invalid APIM subscription key: loud even if a stale cache serves.
+                        logger.warning(
+                            "JWKS fetch rejected status=%s (check SECURITY_SUBSCRIPTION_KEY)", status
+                        )
+                    if status < 500:
+                        break
+                except (httpx.TransportError, ValueError) as exc:
+                    last_error = exc
+                if index + 1 < len(bases):
+                    logger.warning("JWKS fetch failed on primary base URL; retrying once on fallback")
+        assert last_error is not None
+        raise last_error

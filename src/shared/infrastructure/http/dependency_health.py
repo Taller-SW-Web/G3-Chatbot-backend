@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 import httpx
 
 from src.shared.infrastructure.config.settings import Settings, get_settings
+from src.shared.infrastructure.http.apim import apim_headers
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,7 @@ async def _probe(
     base_url: str,
     mode: str,
     timeout: float,
+    headers: dict[str, str] | None = None,
 ) -> dict:
     if mode == "fake":
         return _row(dependency, mode=mode, status=SKIPPED, latency_ms=0)
@@ -127,7 +129,8 @@ async def _probe(
 
     started = time.perf_counter()
     try:
-        response = await asyncio.wait_for(client.get(url), timeout=timeout)
+        request = client.get(url, headers=headers) if headers else client.get(url)
+        response = await asyncio.wait_for(request, timeout=timeout)
     except TimeoutError:
         return _row(dependency, mode=mode, status=TIMEOUT, latency_ms=_elapsed_ms(started))
     except (httpx.HTTPError, OSError, ValueError) as exc:
@@ -172,6 +175,10 @@ async def check_dependencies(
                 base_url=getattr(settings, dependency.settings_attr),
                 mode=settings.module_mode(dependency.module),
                 timeout=timeout,
+                # The subscription key goes to G7 only, never to G5/G6.
+                headers=apim_headers(settings.security_subscription_key)
+                if dependency.service == "security"
+                else None,
             )
             for dependency in DEPENDENCIES
         ]

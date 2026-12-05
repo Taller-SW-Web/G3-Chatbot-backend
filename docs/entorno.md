@@ -45,6 +45,7 @@ secreto para desarrollar**, salvo que quieras probar el chat con LLM real.
 | `DATABASE_URL` | Solo si apunta a Supabase/Railway | Cada dev (local) | `.env` local |
 | `LLM_API_KEY` | **Sí** | Lead del proyecto / cuenta del equipo | Vault del equipo |
 | `SECURITY_CLIENT_SECRET` | **Sí** | Dueño del módulo Seguridad (G7) | Vault del equipo |
+| `SECURITY_SUBSCRIPTION_KEY` | **Sí** | Dueño del módulo Seguridad (G7), clave de suscripción de API Management | Vault del equipo |
 | `SMTP_PASSWORD` | **Sí** | Buzón de Mailtrap del equipo | Vault del equipo |
 | `NEXT_PUBLIC_API_BASE_URL` (frontend) | No | — | `.env.example` |
 | `API_PROXY_TARGET` (frontend) | No | — | `.env.example` |
@@ -70,7 +71,8 @@ token con audiencia `api-productos` y el scope de cada operación.
 Valores no secretos del perfil real (ya están en la plantilla):
 
 ```
-SECURITY_BASE_URL=https://g7-auth-service.onrender.com/api/v1
+SECURITY_BASE_URL=https://g7-seguridad-apim.azure-api.net/seguridad/v1
+SECURITY_FALLBACK_BASE_URL=https://g7-auth-service.onrender.com/api/v1
 SECURITY_EXPECTED_ISSUER=https://g7-auth-service.onrender.com/api/v1/auth
 PRODUCTS_BASE_URL=https://api-gateway.calmgrass-aec0b33c.chilecentral.azurecontainerapps.io/api/v1
 DISPATCH_BASE_URL=https://taller-api-gateway.onrender.com/api/v1
@@ -138,8 +140,23 @@ el token como “aún no válido” (`ImmatureSignatureError`) y el login termin
 Si el desfase supera los 60 s, el problema es de reloj: sincroniza NTP en G7 y en
 el host del backend; no aumentes el leeway sin revisar el riesgo.
 
-Para el perfil real solo hace falta un secreto: `SECURITY_CLIENT_SECRET`
-(token de servicio de G7). `LLM_API_KEY` es independiente del perfil y solo se
+**G7 detrás de API Management.** `SECURITY_BASE_URL` apunta al gateway de G7 y
+`SECURITY_FALLBACK_BASE_URL` conserva la URL directa anterior. Con
+`SECURITY_SUBSCRIPTION_KEY` definida, toda llamada a G7 (cliente de Seguridad,
+token de servicio, JWKS y sonda de salud) envía `Ocp-Apim-Subscription-Key`; las
+llamadas a G5, G6 y G2 nunca la envían. Si la clave está vacía, el comportamiento
+no cambia. Si el gateway responde con error de transporte o 5xx, el backend
+reintenta una sola vez contra la URL de respaldo (nunca ante 4xx ni 429). Un 429
+(límite de 300 req/min por módulo) se devuelve como 503 con `Retry-After`; no hay
+reintento en proceso.
+
+> **`SECURITY_EXPECTED_ISSUER` no cambia.** El claim `iss` de los tokens sigue
+> siendo el del servicio original en Render, aunque el tráfico pase por API
+> Management. No lo apuntes a la URL del gateway: todos los tokens serían rechazados.
+
+Para el perfil real hacen falta dos secretos: `SECURITY_CLIENT_SECRET`
+(token de servicio de G7) y `SECURITY_SUBSCRIPTION_KEY` (clave de API
+Management de G7). `LLM_API_KEY` es independiente del perfil y solo se
 necesita para probar el chat con el modelo real.
 
 ### Despliegue en Railway (G5)

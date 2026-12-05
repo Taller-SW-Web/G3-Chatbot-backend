@@ -110,14 +110,24 @@ def _products_auth_provider(settings: Settings):
         return None
     return _products_token_provider(
         settings.security_base_url, settings.security_client_id, settings.security_client_secret,
+        settings.security_subscription_key, settings.security_fallback_base_url,
     )
 
 
 @lru_cache(maxsize=8)
-def _products_token_provider(base_url, client_id, client_secret):
+def _products_token_provider(
+    base_url, client_id, client_secret, subscription_key="", fallback_base_url="",
+):
     if not client_secret.strip():
         return _MissingProductsCredential()
-    return SecurityServiceTokenProvider(base_url, client_id, client_secret)
+    # The G6 M2M token is minted by G7, so it travels through the same gateway.
+    return SecurityServiceTokenProvider(
+        base_url,
+        client_id,
+        client_secret,
+        subscription_key=subscription_key,
+        fallback_base_url=fallback_base_url,
+    )
 
 
 __all__ = [
