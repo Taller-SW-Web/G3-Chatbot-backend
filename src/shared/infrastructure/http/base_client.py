@@ -5,6 +5,7 @@ the base URL comes from Settings (mock or real, no code change), each call
 carries X-Correlation-Id, unexpected failures map to 503 problem+json with
 the owning module, and external `codigo` fields normalize to `code`.
 """
+import logging
 import uuid
 
 import httpx
@@ -14,12 +15,28 @@ from src.shared.domain.request_context import correlation_id_var
 
 __all__ = ["BaseModuleClient", "ModuleUnavailableError"]
 
+logger = logging.getLogger(__name__)
+
 
 class BaseModuleClient:
     module: str = "module"
+    # G7 sits behind a rate-limited gateway: a 429 there means "unavailable, retry
+    # later" (503 + Retry-After) instead of a business error. Off for other modules.
+    unavailable_on_429: bool = False
 
-    def __init__(self, base_url: str, timeout_seconds: float = 5.0, client: httpx.AsyncClient | None = None):
+    def __init__(
+        self,
+        base_url: str,
+        timeout_seconds: float = 5.0,
+        client: httpx.AsyncClient | None = None,
+        default_headers: dict[str, str] | None = None,
+        fallback_base_url: str | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
+        # Sent on every call of THIS client only (e.g. the G7 subscription key).
+        self._default_headers = dict(default_headers or {})
+        fallback = (fallback_base_url or "").strip().rstrip("/")
+        self.fallback_base_url = fallback if fallback and fallback != self.base_url else None
         self.timeout_seconds = timeout_seconds
         self._owned = client is None
         self._client = client or httpx.AsyncClient(base_url=self.base_url, timeout=timeout_seconds)
@@ -31,7 +48,10 @@ class BaseModuleClient:
     def _headers(self, correlation_id: str | None = None, extra: dict[str, str] | None = None) -> dict[str, str]:
         # Inherit the request id when the caller has none: one request, one id
         # across every module call (worker jobs outside a request still get one).
-        headers = {"X-Correlation-Id": correlation_id or correlation_id_var.get() or str(uuid.uuid4())}
+        headers = {
+            **self._default_headers,
+            "X-Correlation-Id": correlation_id or correlation_id_var.get() or str(uuid.uuid4()),
+        }
         if extra:
             headers.update(extra)
         return headers
@@ -43,14 +63,41 @@ class BaseModuleClient:
             payload = {**payload, "code": payload["codigo"]}
         return payload
 
+    def _failure(self, response: httpx.Response) -> ModuleUnavailableError | None:
+        """5xx (and 429 when enabled) mean the module is unavailable; Retry-After is kept."""
+        status = response.status_code
+        if status >= 500 or (status == 429 and self.unavailable_on_429):
+            error = ModuleUnavailableError(self.module, f"HTTP {status}")
+            error.retry_after = response.headers.get("Retry-After")
+            return error
+        return None
+
+    async def _send(
+        self, method: str, url: str, headers: dict[str, str], kwargs: dict
+    ) -> tuple[httpx.Response | None, ModuleUnavailableError | None, bool]:
+        """One attempt: (response, failure, retryable). 429 is a failure but never retryable."""
+        try:
+            response = await self._client.request(method, url, headers=headers, **kwargs)
+        except httpx.TransportError as exc:  # timeouts, connect/read/protocol errors
+            return None, ModuleUnavailableError(self.module, str(exc)), True
+        error = self._failure(response)
+        return response, error, response.status_code >= 500
+
     async def _request(self, method: str, path: str, correlation_id: str | None = None, **kwargs) -> httpx.Response:
         headers = self._headers(correlation_id, kwargs.pop("headers", None))
-        try:
-            response = await self._client.request(method, path, headers=headers, **kwargs)
-        except httpx.TransportError as exc:  # timeouts, connect/read/protocol errors
-            raise ModuleUnavailableError(self.module, str(exc)) from exc
-        if response.status_code >= 500:
-            error = ModuleUnavailableError(self.module, f"HTTP {response.status_code}")
-            error.retry_after = response.headers.get("Retry-After")
+        response, error, retryable = await self._send(method, path, headers, kwargs)
+        if error is not None and retryable and self.fallback_base_url:
+            # One retry against the fallback host, same headers; never on 4xx/429.
+            logger.warning(
+                "module=%s primary base URL failed (%s); retrying once on fallback",
+                self.module,
+                error.detail,
+            )
+            fallback_error = error
+            response, error, _ = await self._send(method, self.fallback_base_url + path, headers, kwargs)
+            if error is not None and error.__cause__ is None:
+                error.__cause__ = fallback_error
+        if error is not None:
             raise error
+        assert response is not None
         return response

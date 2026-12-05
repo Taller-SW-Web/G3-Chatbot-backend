@@ -25,6 +25,7 @@ from src.shared.domain.module_errors import (
     ModuleRequestError,
     ModuleUnavailableError,
 )
+from src.shared.infrastructure.http.apim import apim_headers
 from src.shared.infrastructure.http.base_client import BaseModuleClient
 
 # Used when a 4xx body carries no `code`/`codigo` (or is not JSON at all).
@@ -145,6 +146,7 @@ class SecurityBaseClient(BaseModuleClient):
     """Shared Seguridad transport: module name plus the single 2xx/4xx checkpoint."""
 
     module: str = "security"
+    unavailable_on_429 = True
 
     async def _parse_response(self, response: httpx.Response) -> Any:
         if not response.content and 200 <= response.status_code < 300:
@@ -173,8 +175,16 @@ class SecurityClient(SecurityBaseClient):
         timeout_seconds: float = 5.0,
         client: httpx.AsyncClient | None = None,
         service_token_provider: ServiceTokenProvider | None = None,
+        subscription_key: str | None = None,
+        fallback_base_url: str | None = None,
     ):
-        super().__init__(base_url=base_url, timeout_seconds=timeout_seconds, client=client)
+        super().__init__(
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            client=client,
+            default_headers=apim_headers(subscription_key),
+            fallback_base_url=fallback_base_url,
+        )
         self._service_tokens = service_token_provider
 
     async def register(
