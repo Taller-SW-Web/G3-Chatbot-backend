@@ -139,6 +139,9 @@ class Settings:
     allow_public_products: bool = False
     # Per-module timeouts in seconds (DoD: exact timeouts per integration).
     security_timeout_seconds: float = 5.0
+    # Budget of the primary G7 attempt when SECURITY_FALLBACK_BASE_URL is set: a hung
+    # gateway must leave time for the fallback inside the caller's budget.
+    security_primary_timeout_seconds: float = 3.0
     products_timeout_seconds: float = 4.0
     sales_timeout_seconds: float = 5.0
     postventa_timeout_seconds: float = 5.0
@@ -493,6 +496,9 @@ def _build_settings(app_role: str = "api") -> Settings:
         ),
         dispatch_base_url=os.getenv("DISPATCH_BASE_URL", "http://localhost:4013").strip().rstrip("/"),
         security_timeout_seconds=_number("SECURITY_TIMEOUT_SECONDS", "5", float, minimum=0.1),
+        security_primary_timeout_seconds=_number(
+            "SECURITY_PRIMARY_TIMEOUT_SECONDS", "3", float, minimum=0.1
+        ),
         products_timeout_seconds=_number("PRODUCTS_TIMEOUT_SECONDS", "4", float, minimum=0.1),
         sales_timeout_seconds=_number(
             "SALES_TIMEOUT_SECONDS",

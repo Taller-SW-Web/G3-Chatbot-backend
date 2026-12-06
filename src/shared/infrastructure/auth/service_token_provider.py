@@ -7,6 +7,7 @@ hammering Seguridad. Real credentials arrive in Hito 4; until then the mock
 answers the same shape.
 """
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -14,11 +15,21 @@ import httpx
 
 from src.shared.domain.module_errors import ModuleUnavailableError
 from src.shared.infrastructure.http.apim import apim_headers
-from src.shared.infrastructure.http.base_client import BaseModuleClient
+from src.shared.infrastructure.http.base_client import BaseModuleClient, describe_transport_error
 from src.shared.infrastructure.http.security_client import parse_security_body
+
+logger = logging.getLogger(__name__)
 
 # Renew a little early so a token never expires mid-request.
 CLOCK_SKEW_SECONDS = 60
+# A still-valid token is refreshed in the background once it is inside this window
+# before expiry: 20% of its lifetime, at least 120 s, never more than half of it.
+REFRESH_WINDOW_RATIO = 0.2
+REFRESH_WINDOW_MIN_SECONDS = 120.0
+# After a failed background refresh, wait before the next request may start another.
+REFRESH_RETRY_COOLDOWN_SECONDS = 30.0
+
+TokenKey = tuple[str | None, str | None]
 
 
 class SecurityServiceTokenProvider(BaseModuleClient):
@@ -35,6 +46,8 @@ class SecurityServiceTokenProvider(BaseModuleClient):
         clock=time.monotonic,
         subscription_key: str | None = None,
         fallback_base_url: str | None = None,
+        primary_timeout_seconds: float | None = None,
+        keepalive_expiry: float | None = None,
     ):
         if not client_secret.strip():
             raise ValueError(
@@ -47,14 +60,20 @@ class SecurityServiceTokenProvider(BaseModuleClient):
             client=client,
             default_headers=apim_headers(subscription_key),
             fallback_base_url=fallback_base_url,
+            primary_timeout_seconds=primary_timeout_seconds,
+            keepalive_expiry=keepalive_expiry,
         )
         self.client_id = client_id
         self.client_secret = client_secret
         self._clock = clock
         # One cache entry per (scope, audience); a token minted for one module
         # must never be served to a call for another.
-        self._tokens: dict[tuple[str | None, str | None], tuple[str, float]] = {}
-        self._refresh_lock = asyncio.Lock()
+        self._tokens: dict[TokenKey, tuple[str, float]] = {}
+        self._lifetimes: dict[TokenKey, float] = {}
+        # One lock per key: different scopes fetch concurrently, one key stays single-flight.
+        self._locks: dict[TokenKey, asyncio.Lock] = {}
+        self._refreshing: dict[TokenKey, asyncio.Task] = {}
+        self._refresh_retry_at: dict[TokenKey, float] = {}
 
     def invalidate(self, rejected_token: str | None = None) -> None:
         """Drop the rejected token only; do not discard a newer one refreshed by another request."""
@@ -71,25 +90,64 @@ class SecurityServiceTokenProvider(BaseModuleClient):
         scope: str | None = None,
         audience: str | None = None,
     ) -> str:
-        async with self._refresh_lock:
-            return await self._get_token(
-                correlation_id=correlation_id,
-                scope=scope or None,
-                audience=audience or None,
+        key: TokenKey = (scope or None, audience or None)
+        cached = self._tokens.get(key)
+        if cached and self._is_valid(cached):
+            if self._in_refresh_window(key, cached):
+                self._start_background_refresh(key, cached[1])
+            return cached[0]
+        async with self._lock(key):
+            # Another caller may have refreshed this key while we waited for the lock.
+            cached = self._tokens.get(key)
+            if cached and self._is_valid(cached):
+                return cached[0]
+            return await self._fetch(key, correlation_id)
+
+    def _lock(self, key: TokenKey) -> asyncio.Lock:
+        return self._locks.setdefault(key, asyncio.Lock())
+
+    def _is_valid(self, entry: tuple[str, float]) -> bool:
+        return self._clock() < entry[1] - CLOCK_SKEW_SECONDS
+
+    def _in_refresh_window(self, key: TokenKey, entry: tuple[str, float]) -> bool:
+        lifetime = self._lifetimes.get(key, 0.0)
+        window = min(max(lifetime * REFRESH_WINDOW_RATIO, REFRESH_WINDOW_MIN_SECONDS), lifetime / 2)
+        # Measured from the usable expiry (minus clock skew), so short-lived tokens still
+        # get a proactive refresh before _is_valid stops serving them.
+        return entry[1] - CLOCK_SKEW_SECONDS - self._clock() <= window
+
+    def _start_background_refresh(self, key: TokenKey, stale_expiry: float) -> None:
+        """At most one refresh task per key; failures are logged, never raised."""
+        pending = self._refreshing.get(key)
+        if pending is not None and not pending.done():
+            return
+        if self._clock() < self._refresh_retry_at.get(key, float("-inf")):
+            return
+        task = asyncio.create_task(self._refresh_in_background(key, stale_expiry))
+        self._refreshing[key] = task
+        task.add_done_callback(lambda done: self._refreshing.get(key) is done and self._refreshing.pop(key, None))
+
+    async def _refresh_in_background(self, key: TokenKey, stale_expiry: float) -> None:
+        try:
+            async with self._lock(key):
+                cached = self._tokens.get(key)
+                if cached is None or cached[1] != stale_expiry:
+                    return  # refreshed (or invalidated) meanwhile
+                await self._fetch(key, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._refresh_retry_at[key] = self._clock() + REFRESH_RETRY_COOLDOWN_SECONDS
+            logger.warning(
+                "module=%s background service token refresh failed (%s); the cached token stays in use",
+                self.module,
+                describe_transport_error(exc),
             )
 
-    async def _get_token(
-        self,
-        *,
-        correlation_id: str | None = None,
-        scope: str | None = None,
-        audience: str | None = None,
-    ) -> str:
+    async def _fetch(self, key: TokenKey, correlation_id: str | None) -> str:
+        """Mint a token for `key` and cache it. Callers hold the key's lock."""
+        scope, audience = key
         now = self._clock()
-        key = (scope, audience)
-        cached = self._tokens.get(key)
-        if cached and now < cached[1] - CLOCK_SKEW_SECONDS:
-            return cached[0]
         data = {
             "grant_type": "client_credentials",
             "client_id": self.client_id,
@@ -107,12 +165,14 @@ class SecurityServiceTokenProvider(BaseModuleClient):
         )
         body = self._parse_token(response)
         token = body.get("accessToken") or body.get("access_token")
-        expires_in = body.get("expiresIn") or body.get("expires_in") or 900
+        expires_in = float(body.get("expiresIn") or body.get("expires_in") or 900)
         if not token:
             raise ModuleUnavailableError(
                 self.module, "service token response has no access token"
             )
-        self._tokens[key] = (str(token), now + float(expires_in))
+        self._tokens[key] = (str(token), now + expires_in)
+        self._lifetimes[key] = expires_in
+        self._refresh_retry_at.pop(key, None)
         return str(token)
 
     def _parse_token(self, response: httpx.Response) -> dict[str, Any]:

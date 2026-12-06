@@ -24,6 +24,7 @@ from src.shared.application.ports.token_validator_port import (
 )
 from src.shared.domain.module_errors import ModuleUnavailableError
 from src.shared.infrastructure.http.apim import apim_headers
+from src.shared.infrastructure.http.base_client import describe_transport_error
 
 logger = logging.getLogger(__name__)
 
@@ -101,11 +102,18 @@ class JwksTokenValidator(AccessTokenValidatorPort):
         min_force_refresh_seconds: float = MIN_FORCE_REFRESH_SECONDS,
         subscription_key: str | None = None,
         fallback_base_url: str | None = None,
+        primary_timeout_seconds: float | None = None,
     ):
         self._base_url = security_base_url.rstrip("/")
         self._headers = apim_headers(subscription_key)
         fallback = (fallback_base_url or "").strip().rstrip("/")
         self._fallback_base_url = fallback if fallback and fallback != self._base_url else None
+        # Shorter budget for the primary attempt when a fallback exists (never above the JWKS timeout).
+        self._primary_timeout = (
+            min(primary_timeout_seconds, JWKS_TIMEOUT_SECONDS)
+            if primary_timeout_seconds is not None and self._fallback_base_url
+            else JWKS_TIMEOUT_SECONDS
+        )
         self._expected_issuer = expected_issuer
         self._clock = clock
         self._ttl_seconds = ttl_seconds
@@ -156,7 +164,10 @@ class JwksTokenValidator(AccessTokenValidatorPort):
         async with httpx.AsyncClient(timeout=JWKS_TIMEOUT_SECONDS, headers=self._headers) as client:
             for index, base in enumerate(bases):
                 try:
-                    response = await client.get(base + JWKS_PATH)
+                    response = await client.get(
+                        base + JWKS_PATH,
+                        timeout=self._primary_timeout if index == 0 else JWKS_TIMEOUT_SECONDS,
+                    )
                     response.raise_for_status()
                     return response.json()
                 except httpx.HTTPStatusError as exc:
@@ -172,6 +183,9 @@ class JwksTokenValidator(AccessTokenValidatorPort):
                 except (httpx.TransportError, ValueError) as exc:
                     last_error = exc
                 if index + 1 < len(bases):
-                    logger.warning("JWKS fetch failed on primary base URL; retrying once on fallback")
+                    logger.warning(
+                        "JWKS fetch failed on primary base URL (%s); retrying once on fallback",
+                        describe_transport_error(last_error),
+                    )
         assert last_error is not None
         raise last_error
