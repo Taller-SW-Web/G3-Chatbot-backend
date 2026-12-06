@@ -177,6 +177,8 @@ class SecurityClient(SecurityBaseClient):
         service_token_provider: ServiceTokenProvider | None = None,
         subscription_key: str | None = None,
         fallback_base_url: str | None = None,
+        primary_timeout_seconds: float | None = None,
+        keepalive_expiry: float | None = None,
     ):
         super().__init__(
             base_url=base_url,
@@ -184,6 +186,8 @@ class SecurityClient(SecurityBaseClient):
             client=client,
             default_headers=apim_headers(subscription_key),
             fallback_base_url=fallback_base_url,
+            primary_timeout_seconds=primary_timeout_seconds,
+            keepalive_expiry=keepalive_expiry,
         )
         self._service_tokens = service_token_provider
 

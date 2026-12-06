@@ -4,7 +4,7 @@ Switching mock<->real is config-only: point `*_BASE_URL` at Prism/respx or the
 real module. The typed clients are built on top of this.
 """
 from src.shared.infrastructure.config.settings import Settings, get_settings
-from src.shared.infrastructure.http.apim import apim_headers
+from src.shared.infrastructure.http.apim import G7_KEEPALIVE_EXPIRY_SECONDS, apim_headers
 from src.shared.infrastructure.http.base_client import BaseModuleClient
 
 
@@ -27,6 +27,8 @@ def provide_module_client(module: str, settings: Settings | None = None) -> Base
         timeout_seconds=timeout_seconds,
         default_headers=apim_headers(settings.security_subscription_key) if is_security else None,
         fallback_base_url=settings.security_fallback_base_url if is_security else None,
+        primary_timeout_seconds=settings.security_primary_timeout_seconds if is_security else None,
+        keepalive_expiry=G7_KEEPALIVE_EXPIRY_SECONDS if is_security else None,
     )
     client.module = module
     client.unavailable_on_429 = is_security

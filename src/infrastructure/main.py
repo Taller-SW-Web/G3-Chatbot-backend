@@ -5,6 +5,8 @@ calls each `configure()` once and mounts every `build_router(options)`. Adding a
 module never edits this file.
 """
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
@@ -21,11 +23,19 @@ from src.shared.infrastructure.http.metrics_router import router as metrics_rout
 from src.shared.infrastructure.http.openapi import install_openapi_contract
 from src.shared.infrastructure.http.problem import register_problem_handlers
 from src.shared.infrastructure.http.router_options import RouterOptions
+from src.shared.infrastructure.worker.module_warmup import module_warmup_lifespan
 from src.shared.infrastructure.worker.outbox_loop import outbox_worker_lifespan
 
 API_PREFIX = "/api/v1"
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Outbox worker plus the modules' best-effort warm-up tasks (never block startup)."""
+    async with outbox_worker_lifespan(app), module_warmup_lifespan(discover_modules()):
+        yield
 
 
 def create_app(
@@ -52,7 +62,7 @@ def create_app(
             settings.app_env,
             settings.allow_fake_security,
         )
-    app = FastAPI(title="G3 Chatbot backend", lifespan=outbox_worker_lifespan)
+    app = FastAPI(title="G3 Chatbot backend", lifespan=_lifespan)
     if settings.gateway_shared_secret:
         app.add_middleware(GatewaySecretMiddleware, secret=settings.gateway_shared_secret)
     app.add_middleware(CorrelationMiddleware)

@@ -13,9 +13,19 @@ import httpx
 from src.shared.domain.module_errors import ModuleUnavailableError
 from src.shared.domain.request_context import correlation_id_var
 
-__all__ = ["BaseModuleClient", "ModuleUnavailableError"]
+__all__ = ["BaseModuleClient", "ModuleUnavailableError", "describe_transport_error"]
 
 logger = logging.getLogger(__name__)
+
+
+def describe_transport_error(exc: BaseException) -> str:
+    """`ReadTimeout` or `ReadError: <detail>`: the class name survives the empty `str()` of httpx errors.
+
+    Never include request headers here: they carry the G7 subscription key.
+    """
+    name = type(exc).__name__
+    detail = str(exc).strip()
+    return f"{name}: {detail}" if detail else name
 
 
 class BaseModuleClient:
@@ -31,6 +41,8 @@ class BaseModuleClient:
         client: httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
         fallback_base_url: str | None = None,
+        primary_timeout_seconds: float | None = None,
+        keepalive_expiry: float | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         # Sent on every call of THIS client only (e.g. the G7 subscription key).
@@ -38,8 +50,26 @@ class BaseModuleClient:
         fallback = (fallback_base_url or "").strip().rstrip("/")
         self.fallback_base_url = fallback if fallback and fallback != self.base_url else None
         self.timeout_seconds = timeout_seconds
+        # Shorter budget for the primary attempt, only meaningful when a fallback exists
+        # (a hung primary must leave time to try the fallback). None keeps `timeout_seconds`.
+        self.primary_timeout_seconds = (
+            min(primary_timeout_seconds, timeout_seconds)
+            if primary_timeout_seconds is not None and self.fallback_base_url
+            else None
+        )
         self._owned = client is None
-        self._client = client or httpx.AsyncClient(base_url=self.base_url, timeout=timeout_seconds)
+        self._client = client or httpx.AsyncClient(
+            base_url=self.base_url,
+            timeout=timeout_seconds,
+            limits=self._limits(keepalive_expiry),
+        )
+
+    @staticmethod
+    def _limits(keepalive_expiry: float | None) -> httpx.Limits:
+        """httpx defaults, with an idle-connection expiry below the gateway's idle timeout."""
+        if keepalive_expiry is None:
+            return httpx.Limits(max_connections=100, max_keepalive_connections=20)
+        return httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=keepalive_expiry)
 
     async def aclose(self) -> None:
         if self._owned:
@@ -73,19 +103,31 @@ class BaseModuleClient:
         return None
 
     async def _send(
-        self, method: str, url: str, headers: dict[str, str], kwargs: dict
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        kwargs: dict,
+        timeout: float | None = None,
     ) -> tuple[httpx.Response | None, ModuleUnavailableError | None, bool]:
-        """One attempt: (response, failure, retryable). 429 is a failure but never retryable."""
+        """One attempt: (response, failure, retryable). 429 is a failure but never retryable.
+
+        `timeout` overrides the client default for this attempt only.
+        """
+        if timeout is not None:
+            kwargs = {**kwargs, "timeout": timeout}
         try:
             response = await self._client.request(method, url, headers=headers, **kwargs)
         except httpx.TransportError as exc:  # timeouts, connect/read/protocol errors
-            return None, ModuleUnavailableError(self.module, str(exc)), True
+            return None, ModuleUnavailableError(self.module, describe_transport_error(exc)), True
         error = self._failure(response)
         return response, error, response.status_code >= 500
 
     async def _request(self, method: str, path: str, correlation_id: str | None = None, **kwargs) -> httpx.Response:
         headers = self._headers(correlation_id, kwargs.pop("headers", None))
-        response, error, retryable = await self._send(method, path, headers, kwargs)
+        response, error, retryable = await self._send(
+            method, path, headers, kwargs, timeout=self.primary_timeout_seconds
+        )
         if error is not None and retryable and self.fallback_base_url:
             # One retry against the fallback host, same headers; never on 4xx/429.
             logger.warning(

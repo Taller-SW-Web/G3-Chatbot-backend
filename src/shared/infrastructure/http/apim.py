@@ -11,3 +11,7 @@ def apim_headers(subscription_key: str | None) -> dict[str, str]:
     """`{header: key}` when a key is configured, otherwise no extra headers."""
     key = (subscription_key or "").strip()
     return {SUBSCRIPTION_KEY_HEADER: key} if key else {}
+
+# Idle pooled connections are dropped before Azure's ~4 min idle timeout can leave a
+# half-closed socket in the pool (the first call after idle would hang on it).
+G7_KEEPALIVE_EXPIRY_SECONDS = 60.0

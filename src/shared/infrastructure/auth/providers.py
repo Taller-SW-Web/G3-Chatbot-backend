@@ -15,6 +15,7 @@ from src.shared.infrastructure.fakes.fake_security import (
     FakeSecurityAdapter,
     FakeServiceTokenProvider,
 )
+from src.shared.infrastructure.http.apim import G7_KEEPALIVE_EXPIRY_SECONDS
 from src.shared.infrastructure.http.security_client import SecurityClient
 
 # Fake Seguridad state is a singleton on purpose: registrations must survive
@@ -42,6 +43,8 @@ def provide_security_client(
             timeout_seconds=settings.security_timeout_seconds,
             subscription_key=settings.security_subscription_key,
             fallback_base_url=settings.security_fallback_base_url,
+            primary_timeout_seconds=settings.security_primary_timeout_seconds,
+            keepalive_expiry=G7_KEEPALIVE_EXPIRY_SECONDS,
         )
         if secret
         else None
@@ -52,6 +55,8 @@ def provide_security_client(
         service_token_provider=service_token_provider,
         subscription_key=settings.security_subscription_key,
         fallback_base_url=settings.security_fallback_base_url,
+        primary_timeout_seconds=settings.security_primary_timeout_seconds,
+        keepalive_expiry=G7_KEEPALIVE_EXPIRY_SECONDS,
     )
 
 
@@ -73,6 +78,7 @@ def provide_access_token_validator(settings: Settings | None = None) -> AccessTo
         expected_issuer=settings.security_expected_issuer,
         subscription_key=settings.security_subscription_key,
         fallback_base_url=settings.security_fallback_base_url,
+        primary_timeout_seconds=settings.security_primary_timeout_seconds,
     )
 
 
@@ -91,4 +97,6 @@ def provide_service_token_provider(settings: Settings | None = None):
         timeout_seconds=settings.security_timeout_seconds,
         subscription_key=settings.security_subscription_key,
         fallback_base_url=settings.security_fallback_base_url,
+        primary_timeout_seconds=settings.security_primary_timeout_seconds,
+        keepalive_expiry=G7_KEEPALIVE_EXPIRY_SECONDS,
     )
