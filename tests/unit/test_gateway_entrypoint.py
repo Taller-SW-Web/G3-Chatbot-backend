@@ -74,8 +74,9 @@ def test_dbless_mode_renders_config_and_injects_gateway_secret(tmp_path: Path) -
     assert exported["KONG_PROXY_LISTEN"] == "0.0.0.0:9000"
     assert exported["KONG_DECLARATIVE_CONFIG"] == str(tmp_path / "kong.yml")
     rendered = (tmp_path / "kong.yml").read_text(encoding="utf-8")
-    assert "http://backend.railway.internal:8000" in rendered
-    assert "X-Gateway-Secret:secret-123" in rendered
+    rendered_lines = [line.strip() for line in rendered.splitlines()]
+    assert "url: http://backend.railway.internal:8000" in rendered_lines
+    assert "- 'X-Gateway-Secret:secret-123'" in rendered_lines
 
 
 def test_dbless_mode_fails_closed_without_upstream_url(tmp_path: Path) -> None:

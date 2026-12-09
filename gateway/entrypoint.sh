@@ -4,7 +4,6 @@ set -eu
 GATEWAY_MODE="${GATEWAY_MODE:-dbless}"
 RUNTIME_DIR="${KONG_RUNTIME_DIR:-/tmp}"
 TEMPLATE_PATH="${KONG_TEMPLATE_PATH:-/etc/kong/kong.yml.template}"
-DOCKER_ENTRYPOINT="${KONG_DOCKER_ENTRYPOINT:-/docker-entrypoint.sh}"
 
 write_pem() {
   b64_val="$1"
@@ -107,4 +106,12 @@ EOF
     ;;
 esac
 
-exec "$DOCKER_ENTRYPOINT" kong docker-start
+if [ -n "${KONG_DOCKER_ENTRYPOINT:-}" ]; then
+  exec "$KONG_DOCKER_ENTRYPOINT" kong docker-start
+elif [ -x /docker-entrypoint.sh ]; then
+  exec /docker-entrypoint.sh kong docker-start
+elif [ -x /entrypoint.sh ]; then
+  exec /entrypoint.sh kong docker-start
+else
+  exec kong docker-start
+fi
