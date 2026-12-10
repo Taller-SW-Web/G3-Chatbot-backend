@@ -8,6 +8,7 @@ import pytest_asyncio
 from sqlalchemy import Column, MetaData, Table, Text, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.shared.infrastructure.auth.providers import reset_security_providers
 from src.shared.infrastructure.db.connection import create_engine
 from src.shared.infrastructure.db.models import (
     Attachment,
@@ -25,6 +26,14 @@ from src.shared.infrastructure.db.models import (
 
 # The in-process outbox worker (lifespan) must never poll a database during tests.
 os.environ.setdefault("OUTBOX_WORKER_ENABLED", "false")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_security_providers():
+    """Seguridad providers are process-wide: start every test without a cached token or client."""
+    reset_security_providers()
+    yield
+    reset_security_providers()
 
 
 @pytest.fixture

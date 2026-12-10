@@ -123,10 +123,22 @@ class BaseModuleClient:
         error = self._failure(response)
         return response, error, response.status_code >= 500
 
-    async def _request(self, method: str, path: str, correlation_id: str | None = None, **kwargs) -> httpx.Response:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        correlation_id: str | None = None,
+        primary_timeout: float | None = None,
+        **kwargs,
+    ) -> httpx.Response:
+        """`primary_timeout` overrides the budget of the primary attempt only (fallback keeps the default)."""
         headers = self._headers(correlation_id, kwargs.pop("headers", None))
         response, error, retryable = await self._send(
-            method, path, headers, kwargs, timeout=self.primary_timeout_seconds
+            method,
+            path,
+            headers,
+            kwargs,
+            timeout=primary_timeout if primary_timeout is not None else self.primary_timeout_seconds,
         )
         if error is not None and retryable and self.fallback_base_url:
             # One retry against the fallback host, same headers; never on 4xx/429.
