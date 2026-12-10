@@ -15,6 +15,11 @@ LLM → herramienta → LLM con el catálogo de tools y las acciones directas de
 UI. **No** implementa reglas de catálogo, carrito, checkout ni postventa: las
 invoca por sus casos de uso públicos.
 
+Los mensajes de texto que solo expresan una intención genérica de compra
+reciben una sola pregunta aclaratoria y acciones rápidas de categoría, sin
+llamar al LLM ni ejecutar herramientas (RN-CNV-05). Si el mensaje incluye un
+criterio concreto o trae imágenes adjuntas, sigue el flujo normal.
+
 ## Superficie pública
 
 | Tipo | Archivo | Qué expone |

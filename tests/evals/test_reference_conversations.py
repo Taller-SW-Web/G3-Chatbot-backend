@@ -7,9 +7,9 @@ network access to G6/G7. Text is only inspected to prove that no amount outside
 the tool results leaked into the reply; the main assertions are on tool names,
 arguments and returned blocks.
 
-Without `LLM_API_KEY` the seven live cases skip with an explicit message; the
-degraded-mode case, the degraded-turn guardrail and the harness smoke test still
-run offline.
+Without `LLM_API_KEY` the live cases skip with an explicit message; the
+deterministic clarification and degraded-mode cases still run offline, along
+with the degraded-turn guardrail and the harness smoke test.
 """
 from __future__ import annotations
 
@@ -292,6 +292,25 @@ async def test_prices_are_only_quoted_from_tool_data(eval_case: EvalCase):
         bool(extract_pen_amounts(text)),
         detail=text,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["comprar", "quiero algo"])
+async def test_ambiguous_purchase_asks_one_question_without_tools(eval_case: EvalCase, message: str):
+    """RN-CNV-05 · Una intención genérica de compra pide aclaración y sugiere categorías."""
+    provider = FakeLLMProvider([
+        [ToolCallRequested(ToolCall("c1", "buscar_productos", {})), Completed("tool_calls")],
+        [TextDelta("Encontré algunas opciones."), Completed("stop")],
+    ])
+    world = ShoppingWorld(provider)
+
+    events = await run_reference_turn(eval_case, world, message)
+    text = final_text(events)
+
+    eval_case.check("no llamó herramientas", not world.tools.calls, detail=world.tools.names)
+    eval_case.check("no llamó al LLM", not world.llm.calls)
+    eval_case.check("hizo una sola pregunta", text.count("¿") == text.count("?") == 1, detail=text)
+    eval_case.check("ofreció acciones rápidas", block_types(events) == ["ACCIONES_RAPIDAS"])
 
 
 @pytest.mark.asyncio

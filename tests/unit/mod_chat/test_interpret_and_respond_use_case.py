@@ -169,6 +169,49 @@ async def test_plain_reply_is_streamed_and_persisted():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["comprar", "quiero algo"])
+async def test_generic_purchase_asks_one_question_with_category_actions_without_tools(text):
+    search = FakeToolExecutor({"buscar_productos": ToolResult("OK", {"total": 0})})
+    uc, conv, messages, _, llm, tools = build(
+        [tool_turn("c1", "buscar_productos", {}), reply("No encontré resultados.")], tools=search,
+    )
+
+    events = await run(uc, conv, text)
+
+    assert tools.executed == []
+    assert llm.calls == []
+    assert messages.by_role(MessageRole.TOOL) == []
+    assert kinds(events) == [MessageAcceptedEvent, TokenEvent, BlockEvent, FinalEvent]
+    assert events[1].text == events[-1].message.text == "¿Qué tipo de producto buscas?"
+    block = events[2].block
+    assert block["tipo"] == "ACCIONES_RAPIDAS"
+    assert block["acciones"] == [
+        {"id": "BUSCAR_POR_CATEGORIA", "etiqueta": label, "payload": {"categoria": category}}
+        for category, label in [("zapatillas", "Zapatillas"), ("polos", "Polos"), ("chimpunes", "Chimpunes")]
+    ]
+    assert block["datos"]["acciones"] == block["acciones"]
+    assert messages.by_role(MessageRole.ASSISTANT)[0]["blocks"] == {"blocks": [block]}
+    assert events[-1].message.blocks == {"blocks": [block]}
+
+
+@pytest.mark.asyncio
+async def test_purchase_with_category_still_searches():
+    search = FakeToolExecutor({"buscar_productos": ToolResult("OK", {"total": 0})})
+    uc, conv, _, _, llm, tools = build(
+        [tool_turn("c1", "buscar_productos", {"q": "zapatillas"}), reply("No encontré resultados.")],
+        tools=search,
+    )
+
+    events = await run(uc, conv, "comprar zapatillas")
+
+    assert len(llm.calls) == 2
+    assert [(name, args) for name, args, _ in tools.executed] == [
+        ("buscar_productos", {"q": "zapatillas"}),
+    ]
+    assert events[-1].message.text == "No encontré resultados."
+
+
+@pytest.mark.asyncio
 async def test_tool_call_then_final_answer():
     """SPEC-05 Req. 3 · Scenario: Intención clara con parámetros."""
     block = {"type": "CARRUSEL_PRODUCTOS", "items": []}

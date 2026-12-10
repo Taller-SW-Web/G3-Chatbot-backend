@@ -31,8 +31,10 @@ from src.modules.mod_chat.application.prompts.system_prompt import (
     build_system_prompt,
 )
 from src.modules.mod_chat.application.tools.action_dispatcher import QUICK_ACTIONS as QUICK_ACTION_TO_TOOL
+from src.modules.mod_chat.application.tools.tool_blocks import actions
 from src.modules.mod_chat.domain.degraded_mode import DegradedMode
 from src.modules.mod_chat.domain.output_validator import OutputValidator, extract_pen_amounts
+from src.modules.mod_chat.domain.purchase_intent import is_generic_purchase_intent
 from src.modules.mod_chat.ports.chatbot_service_port import ConversationNotFoundError
 from src.modules.mod_chat.ports.llm_provider_port import (
     Completed,
@@ -57,6 +59,7 @@ from src.modules.mod_chat.ports.tool_executor_port import (
 from src.shared.application.ports.conversation_repository_port import ConversationRepositoryPort
 from src.shared.application.ports.message_repository_port import MessageRepositoryPort
 from src.shared.application.unit_of_work_port import UnitOfWorkPort
+from src.shared.domain.block import QuickActionId
 from src.shared.domain.caller_identity import CallerIdentity
 from src.shared.domain.entities.conversation import Conversation
 from src.shared.domain.entities.message import Message, MessageRole
@@ -92,6 +95,8 @@ INVALID_ARGUMENTS_TEXT = "No entendí bien lo que necesitas, ¿puedes darme más
 IMAGE_DEGRADED_TEXT = (
     "No pude analizar la imagen en este momento. Cuéntame con palabras qué buscas y te ayudo."
 )
+_PURCHASE_CLARIFICATION = "¿Qué tipo de producto buscas?"
+_SUGGESTED_CATEGORIES = ("zapatillas", "polos", "chimpunes")
 
 _MONEY_EVIDENCE_KEYS = frozenset({
     "amount", "coupon_discount", "descuento", "descuento_monto", "discount_amount",
@@ -332,6 +337,30 @@ class InterpretAndRespondUseCase:
                     yield BlockEvent(block)
                 yield FinalEvent(final.message)
                 return
+            memory = await self._conversations.get_context(conversation.id)
+            normalized = fold(customer_text).strip(" .!,;¿?¡")
+            forced = None
+            if memory.get("crossSellPending") and normalized not in {"no gracias", "no, gracias", "no"}:
+                memory["crossSellPending"] = False
+                await self._conversations.save_context(conversation.id, memory)
+            if not has_images and is_generic_purchase_intent(customer_text):
+                category_actions = actions(*(
+                    {
+                        "id": QuickActionId.BUSCAR_POR_CATEGORIA.value,
+                        "etiqueta": category.capitalize(),
+                        "payload": {"categoria": category},
+                    }
+                    for category in _SUGGESTED_CATEGORIES
+                ))
+                # Existing quick-action clients read the top-level list.
+                category_actions["acciones"] = category_actions["datos"]["acciones"]
+                final = await self._persist_reply(
+                    conversation.id, _PURCHASE_CLARIFICATION, [category_actions], turn, started
+                )
+                yield TokenEvent(final.message.text)
+                yield BlockEvent(category_actions)
+                yield FinalEvent(final.message)
+                return
             context = self._build_context(conversation, dialogue, images)
             turn.authorize_history(dialogue)
             tool_definitions = self._tools.definitions()
@@ -341,12 +370,6 @@ class InterpretAndRespondUseCase:
                 anonymous_sid=caller.anonymous_sid,
                 access_token=caller.access_token,
             )
-            memory = await self._conversations.get_context(conversation.id)
-            normalized = fold(customer_text).strip(" .!,;¿?¡")
-            forced = None
-            if memory.get("crossSellPending") and normalized not in {"no gracias", "no, gracias", "no"}:
-                memory["crossSellPending"] = False
-                await self._conversations.save_context(conversation.id, memory)
             if memory.get("crossSellLastProduct") and normalized in {
                 "quiero complementos", "ver complementos", "muestrame complementos", "complementos"}:
                 forced = ("recomendar_productos", {"actividad": "complementos", "omitirPreguntas": True})
