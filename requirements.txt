@@ -2,9 +2,9 @@
 # Python 3.12.7 + PostgreSQL 18 + FastAPI hexagonal (ADR-0001/0002)
 # Fijado para Hito 2. No agregar drivers sync salvo necesidad de Alembic offline.
 
-fastapi>=0.165.0,<1.0
+fastapi>=0.165.2,<1.0
 python-multipart>=0.0.34,<1.0  # Form/UploadFile endpoints (evidencias de postventa).
-uvicorn[standard]>=0.54.0,<1.0
+uvicorn[standard]>=0.55.0,<1.0
 python-dotenv>=1.2.4,<2.0  # Carga .env en alembic; el servidor usa `uvicorn --env-file`.
 pydantic>=2.14.4,<3.0
 SQLAlchemy[asyncio]>=2.1.9,<3.0
@@ -15,7 +15,7 @@ httpx>=0.29.0,<1.0
 aio-pika>=10.2.3,<11.0  # RabbitMQ relay for the outbox (ADR-0030).
 Jinja2>=3.1.6,<4.0  # Order confirmation e-mail templates (SPEC-16).
 PyJWT>=2.15.1,<3.0
-cryptography>=50.0.2,<51  # RS256 signing/verification for the JWKS validator.
+cryptography>=51.0.1,<52  # RS256 signing/verification for the JWKS validator.
 APScheduler>=3.11.3,<4.0
 pytest>=9.0.3,<10  # 9.0.3 corrige PYSEC-2026-1845 (tmpdir en UNIX).
 pytest-asyncio>=1.5.0,<2.0  # Soporta pytest 9 desde 1.3.0; 1.4.1.post1 quito el techo `pytest<9`.
@@ -23,6 +23,6 @@ pytest-cov>=7.1.0,<8.0  # Coverage report for CI (Fase 0); not a behavioral gate
 respx>=0.23.1,<1.0
 jsonschema>=4.26.0,<5.0  # Validates problem+json bodies against the published Problem schema (backend#253).
 openapi-spec-validator==0.9.0  # Same pin as the CI lint job; validates docs/openapi.json in unit tests (backend#253).
-httpx2>=2.16.2,<3.0  # Imported by the OpenAI provider tests (openai 3.x transport); respx does not patch it.
-openai>=3.60.0,<4.0
+httpx2>=2.18.0,<3.0  # Imported by the OpenAI provider tests (openai 3.x transport); respx does not patch it.
+openai>=3.63.0,<4.0
 Pillow>=13.0,<14  # SPEC-23: signature check, EXIF stripping and thumbnails.
