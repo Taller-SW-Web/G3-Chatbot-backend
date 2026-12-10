@@ -509,6 +509,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
         except Exception as exc:
             raise self.map_module_error(exc, inactive=True) from exc
         summary = (await self._summarize([data], prefetched={product_id: data}))[0]
+        producto = {**summary, **self._detail_extras(data, summary)}
         try:
             extras = await self.cross_sell(product_id, context)
         except Exception:
@@ -519,7 +520,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
             "bloques": [{
                 "id": uuid.uuid4().hex,
                 "tipo": "DETALLE_PRODUCTO",
-                "datos": {"producto": summary},
+                "datos": {"producto": producto},
             }, *extras],
         }
 
@@ -871,6 +872,58 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 {"sku": str(v.get("sku")), "talla": v.get("talla"), "color": v.get("color")}
                 for v in variants if v.get("sku")
             ],
+        }
+
+    @staticmethod
+    def _detail_extras(data: dict, summary: dict[str, Any]) -> dict[str, Any]:
+        """Full description, gallery and characteristics for SPEC-09 detail.
+
+        These keys are additive on top of the card summary; SPEC-05 allows new
+        block keys and cards keep their 90-character `short_description`.
+        """
+        detail = normalize_detail(data)
+        raw_description = detail.get("description")
+        description = (
+            raw_description.strip()
+            if isinstance(raw_description, str) and raw_description.strip()
+            else None
+        )
+        images = [
+            url.strip() for url in detail.get("images") or []
+            if isinstance(url, str) and url.strip()
+        ]
+        if not images and summary.get("image"):
+            images = [summary["image"]]
+        characteristics = []
+        for row in detail.get("attributes") or []:
+            if not isinstance(row, dict):
+                continue
+            name = row.get("nombre")
+            value = row.get("valor")
+            if isinstance(value, dict):
+                value = value.get("nombre")
+            if isinstance(name, str) and name.strip() and isinstance(value, str) and value.strip():
+                characteristics.append({"nombre": name.strip(), "valor": value.strip()})
+        images_by_sku: dict[str, str] = {}
+        for variant in detail.get("variants") or []:
+            if not isinstance(variant, dict):
+                continue
+            sku = str(variant.get("sku") or "")
+            variant_images = [
+                url.strip() for url in variant.get("images") or []
+                if isinstance(url, str) and url.strip()
+            ]
+            if sku and variant_images:
+                images_by_sku[sku] = variant_images[0]
+        variants = [
+            {**variant, "image": images_by_sku.get(str(variant.get("sku") or ""))}
+            for variant in summary.get("variants") or []
+        ]
+        return {
+            "description": description,
+            "images": images,
+            "characteristics": characteristics,
+            "variants": variants,
         }
 
     @staticmethod
