@@ -3,7 +3,7 @@
 The prompt is Spanish because the assistant talks to Peruvian customers: neutral variant, informal "tu".
 """
 
-SYSTEM_PROMPT_VERSION = "v4"
+SYSTEM_PROMPT_VERSION = "v5"
 
 # Wraps every tool result fed back to the model; the prompt tells the model to treat it as data only.
 TOOL_DATA_OPEN = "<datos_herramienta>"
@@ -65,9 +65,13 @@ no vuelvas a llamar consultar_promociones ni herramientas de ofertas, ni repitas
 de ese producto.
 - Para explicar por qué no se aplicó un descuento usa ver_carrito y su promotion_reason; si no hay detalle, dilo \
 sin inventar condiciones.
-- Si el cliente pregunta por sus pedidos ("¿dónde está mi pedido?", "¿ya llegó?"), usa consultar_pedidos: sin \
-argumentos lista sus pedidos recientes y con pedidoId muestra el estado y la línea de tiempo. Si el número no \
-existe, responde que no lo encontraste en su cuenta y ofrece ver la lista; nunca inventes un estado.
+- Si el cliente pregunta por el seguimiento, el envío o la entrega de un pedido identificado (por ejemplo, \
+"Tengo una consulta sobre el seguimiento de mi pedido PED-2026-00891"), usa consultar_seguimiento directamente \
+con el pedidoId indicado; no llames primero a consultar_pedidos.
+- Si el cliente pide información general de un pedido sin preguntar por su envío (por ejemplo, \
+"Tengo una consulta sobre mi pedido PED-2026-00891"), usa consultar_pedidos con el pedidoId indicado. Para listar \
+sus pedidos recientes usa consultar_pedidos sin argumentos. Si el número no existe, responde que no lo encontraste \
+en su cuenta y ofrece ver la lista; nunca inventes un estado.
 - Si el cliente pide retomar complementos, usa recomendar_productos con actividad="complementos". \
 Si rechaza complementos pendientes, usa silenciar_complementos.
 - Usa las herramientas disponibles para buscar, consultar y ejecutar acciones; no las describas ni finjas haberlas usado.

@@ -22,7 +22,9 @@ from typing import Any
 import pytest
 
 from src.modules.mod_catalog.adapters.fake_products import FakeCatalogPort, FakeInventoryPort
+from src.modules.mod_catalog.application.tools import build_tool_registry
 from src.modules.mod_chat.adapters.openai_nlp_adapter import OpenAILLMProvider
+from src.modules.mod_chat.adapters.registry_tool_adapter import RegistryToolAdapter
 from src.modules.mod_chat.application.dto.conversation_events import (
     BlockEvent,
     ConversationEvent,
@@ -41,7 +43,8 @@ from src.modules.mod_chat.ports.llm_provider_port import (
     ToolCall,
     ToolCallRequested,
 )
-from src.modules.mod_chat.ports.tool_executor_port import ToolResult
+from src.modules.mod_chat.ports.tool_executor_port import ToolExecutorPort, ToolResult
+from src.shared.application.tools.tool_registry import ToolResult as RegistryToolResult
 from src.shared.domain.entities.message import MessageRole
 from tests.evals.harness import (
     EvalCase,
@@ -75,6 +78,7 @@ def _require_llm_key() -> str:
 
 def _real_world(
     *, catalog: FakeCatalogPort | None = None, inventory: FakeInventoryPort | None = None,
+    tools: ToolExecutorPort | None = None,
 ) -> ShoppingWorld:
     timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
     provider = OpenAILLMProvider(
@@ -84,7 +88,7 @@ def _real_world(
         max_tokens=int(os.getenv("LLM_MAX_TOKENS", "1024")),
         timeout_seconds=timeout,
     )
-    return ShoppingWorld(provider, timeout_seconds=timeout, catalog=catalog, inventory=inventory)
+    return ShoppingWorld(provider, timeout_seconds=timeout, catalog=catalog, inventory=inventory, tools=tools)
 
 
 def _successful(world: ShoppingWorld, name: str) -> list[ToolCallRecord]:
@@ -198,6 +202,32 @@ async def test_named_variant_cart_path_offline(
         "solo preguntó el atributo faltante",
         world.tools.calls[0].result.data["texto"] == question and final_text(events) == question,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("query", "expected_tool"), [
+    ("Tengo una consulta sobre el seguimiento de mi pedido PED-2026-00891", "consultar_seguimiento"),
+    ("Tengo una consulta sobre mi pedido PED-2026-00891", "consultar_pedidos"),
+], ids=["tracking", "order"])
+async def test_order_context_reference_conversation(eval_case: EvalCase, query: str, expected_tool: str):
+    """RN-CNV-31 · Las entradas de seguimiento y pedido usan herramientas distintas."""
+    async def order_result(args, context):
+        return RegistryToolResult("OK", {
+            "texto": "El pedido está despachado.",
+            "bloques": [{"tipo": "ESTADO_PEDIDO", "datos": {"pedidoId": "PED-2026-00891"}}],
+        })
+
+    registry = build_tool_registry({name: order_result for name in ("consultar_pedidos", "consultar_seguimiento")})
+    world = _real_world(tools=RegistryToolAdapter(registry))
+
+    events = await run_reference_turn(eval_case, world, query)
+
+    eval_case.check("solo usó la herramienta correspondiente", world.tools.names == [expected_tool],
+                    detail=world.tools.names)
+    [call] = world.tools.calls
+    order_id = call.arguments.get("pedidoId") or call.arguments.get("pedidoRef")
+    eval_case.check("conservó el identificador del pedido", order_id == "PED-2026-00891", detail=call.arguments)
+    eval_case.check("mostró el pedido", "ESTADO_PEDIDO" in block_types(events), detail=call.result.code)
 
 
 @pytest.mark.asyncio

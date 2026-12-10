@@ -578,6 +578,21 @@ async def test_system_prompt_keeps_known_variant_attributes_when_asking_for_one(
 
 
 @pytest.mark.asyncio
+async def test_system_prompt_distinguishes_tracking_from_order_details():
+    tracking = "Tengo una consulta sobre el seguimiento de mi pedido PED-2026-00891"
+    order = "Tengo una consulta sobre mi pedido PED-2026-00891"
+    uc, conv, _, _, llm, _ = build([reply("ok")])
+    await run(uc, conv, tracking)
+
+    prompt = llm.calls[0][0][0].content[0].text
+    tracking_rule = f'"{tracking}"), usa consultar_seguimiento'
+    order_rule = f'"{order}"), usa consultar_pedidos'
+    assert tracking_rule in prompt
+    assert order_rule in prompt
+    assert prompt.index(tracking_rule) < prompt.index(order_rule)
+
+
+@pytest.mark.asyncio
 async def test_system_prompt_introduces_the_assistant_only_on_the_first_reply():
     """SPEC-05 Req. 12 · Scenario: Presentación en la primera respuesta."""
     uc, conv, _, _, llm, _ = build([reply("a")])
