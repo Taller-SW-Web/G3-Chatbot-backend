@@ -151,17 +151,23 @@ reintenta una sola vez contra la URL de respaldo (nunca ante 4xx ni 429). Un 429
 (límite de 300 req/min por módulo) se devuelve como 503 con `Retry-After`; no hay
 reintento en proceso.
 
-**Arranque en frío de G7 (backend#316).** El primer intento contra el gateway usa
-`SECURITY_PRIMARY_TIMEOUT_SECONDS` (3 s por defecto, número positivo) cuando hay
-`SECURITY_FALLBACK_BASE_URL`; el intento de respaldo conserva
+**Arranque en frío de G7 (backend#316, backend#339).** El primer intento contra
+el gateway usa `SECURITY_PRIMARY_TIMEOUT_SECONDS` (3 s por defecto, número
+positivo) cuando hay `SECURITY_FALLBACK_BASE_URL`; el intento de respaldo
+conserva `SECURITY_TIMEOUT_SECONDS`. Las renovaciones en segundo plano del token
+de servicio son la excepción: su primer intento usa
+`BACKGROUND_REFRESH_TIMEOUT_SECONDS` (15 s) porque nadie espera la respuesta y
+el arranque en frío de APIM Consumption ronda los 10 s; el respaldo conserva
 `SECURITY_TIMEOUT_SECONDS`. Con el presupuesto de 10 s del catálogo, el valor
 recomendado de `SECURITY_TIMEOUT_SECONDS` es **5** (no 30): 3 s + 5 s caben
 dentro del presupuesto. Los clientes de G7 cierran las conexiones inactivas a
 los 60 s (por debajo del límite de ~4 min de Azure) para no reutilizar un socket
 ya cortado. Los tokens de servicio se renuevan en segundo plano cuando les
 queda menos del 20 % de su vida (mínimo 120 s), con un candado por
-(scope, audiencia), y el backend los precalienta al arrancar y cada 60 s para
-los scopes del catálogo (solo con `PRODUCTS_AUTH_MODE=service` y módulos en
+(scope, audiencia) y una compuerta por proceso que serializa las renovaciones;
+el cliente HTTP y el proveedor de tokens se reutilizan por configuración durante
+toda la vida del proceso. El backend los precalienta al arrancar y cada 60 s
+para los scopes del catálogo (solo con `PRODUCTS_AUTH_MODE=service` y módulos en
 `http`); un fallo se registra y nunca bloquea el arranque. El aviso de
 reintento ahora indica el tipo de excepción (por ejemplo `ReadTimeout`).
 

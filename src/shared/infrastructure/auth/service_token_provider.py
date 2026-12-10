@@ -28,6 +28,10 @@ REFRESH_WINDOW_RATIO = 0.2
 REFRESH_WINDOW_MIN_SECONDS = 120.0
 # After a failed background refresh, wait before the next request may start another.
 REFRESH_RETRY_COOLDOWN_SECONDS = 30.0
+# Primary-attempt budget for background refreshes: nobody waits on them, so they can
+# outlast a cold start of the G7 gateway (APIM Consumption tier, ~10 s) instead of
+# closing at the short foreground budget and falling back.
+BACKGROUND_REFRESH_TIMEOUT_SECONDS = 15.0
 
 TokenKey = tuple[str | None, str | None]
 
@@ -73,6 +77,9 @@ class SecurityServiceTokenProvider(BaseModuleClient):
         # One lock per key: different scopes fetch concurrently, one key stays single-flight.
         self._locks: dict[TokenKey, asyncio.Lock] = {}
         self._refreshing: dict[TokenKey, asyncio.Task] = {}
+        # Provider-wide gate: one background refresh in flight at a time (APIM times out
+        # on concurrent /auth/token bursts). Created lazily per running event loop.
+        self._refresh_gate: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
         self._refresh_retry_at: dict[TokenKey, float] = {}
 
     def invalidate(self, rejected_token: str | None = None) -> None:
@@ -106,6 +113,13 @@ class SecurityServiceTokenProvider(BaseModuleClient):
     def _lock(self, key: TokenKey) -> asyncio.Lock:
         return self._locks.setdefault(key, asyncio.Lock())
 
+    def _refresh_lock(self) -> asyncio.Lock:
+        """Provider-wide refresh lock, rebuilt when the event loop changes (process-wide provider)."""
+        loop = asyncio.get_running_loop()
+        if self._refresh_gate is None or self._refresh_gate[0] is not loop:
+            self._refresh_gate = (loop, asyncio.Lock())
+        return self._refresh_gate[1]
+
     def _is_valid(self, entry: tuple[str, float]) -> bool:
         return self._clock() < entry[1] - CLOCK_SKEW_SECONDS
 
@@ -129,11 +143,13 @@ class SecurityServiceTokenProvider(BaseModuleClient):
 
     async def _refresh_in_background(self, key: TokenKey, stale_expiry: float) -> None:
         try:
-            async with self._lock(key):
+            # Gate first, key lock second: the cached-token check below runs once the
+            # gate is ours, so a queued refresh sees any token renewed while it waited.
+            async with self._refresh_lock(), self._lock(key):
                 cached = self._tokens.get(key)
                 if cached is None or cached[1] != stale_expiry:
                     return  # refreshed (or invalidated) meanwhile
-                await self._fetch(key, None)
+                await self._fetch(key, None, primary_timeout=BACKGROUND_REFRESH_TIMEOUT_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -144,7 +160,9 @@ class SecurityServiceTokenProvider(BaseModuleClient):
                 describe_transport_error(exc),
             )
 
-    async def _fetch(self, key: TokenKey, correlation_id: str | None) -> str:
+    async def _fetch(
+        self, key: TokenKey, correlation_id: str | None, primary_timeout: float | None = None
+    ) -> str:
         """Mint a token for `key` and cache it. Callers hold the key's lock."""
         scope, audience = key
         now = self._clock()
@@ -162,6 +180,7 @@ class SecurityServiceTokenProvider(BaseModuleClient):
             "/auth/token",
             data=data,
             correlation_id=correlation_id,
+            primary_timeout=primary_timeout,
         )
         body = self._parse_token(response)
         token = body.get("accessToken") or body.get("access_token")
