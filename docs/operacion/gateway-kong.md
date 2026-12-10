@@ -80,11 +80,42 @@ el Control Plane de Konnect usando `gateway/kong.yml.template` como fuente únic
 export BACKEND_UPSTREAM_URL="http://<servicio-backend>.railway.internal:8000"
 export GATEWAY_SHARED_SECRET="<secreto-produccion>"
 sed "s|\${BACKEND_UPSTREAM_URL}|${BACKEND_UPSTREAM_URL}|g" gateway/kong.yml.template > /tmp/konnect-sync.yml
-# (opcional) agregar el plugin global request-transformer con X-Gateway-Secret
+
+# OBLIGATORIO: plugin global request-transformer con X-Gateway-Secret.
+# En modo konnect entrypoint.sh NO lo inyecta; sin este bloque FastAPI rechaza
+# todo el tráfico con 403 GATEWAY_REQUIRED. Es el mismo bloque que agrega
+# entrypoint.sh en modo dbless (se anexa a la lista `plugins:` final del template).
+yaml_secret=$(printf '%s' "$GATEWAY_SHARED_SECRET" | sed "s/'/''/g")
+cat <<EOF >> /tmp/konnect-sync.yml
+
+  - name: request-transformer
+    config:
+      remove:
+        headers:
+          - X-Gateway-Secret
+      add:
+        headers:
+          - 'X-Gateway-Secret:${yaml_secret}'
+EOF
+
+# Revisar qué cambiará antes de aplicar: el diff debe incluir request-transformer.
+deck gateway diff /tmp/konnect-sync.yml \
+  --konnect-control-plane-name g3-chatbot-prod \
+  --konnect-token "$KONNECT_PAT"
 deck gateway sync /tmp/konnect-sync.yml \
   --konnect-control-plane-name g3-chatbot-prod \
   --konnect-token "$KONNECT_PAT"
+
+# El archivo contiene el secreto: eliminarlo tras sincronizar.
+rm -f /tmp/konnect-sync.yml
 ```
+
+> **Comprobación antes de cambiar `GATEWAY_MODE=konnect`:** en **Gateway Manager →
+> Plugins** debe existir el plugin global `request-transformer` que agrega
+> `X-Gateway-Secret`. Tras el cambio, una petición por el gateway a
+> `/api/v1/catalogo/productos` debe responder `200`; si responde
+> `403 GATEWAY_REQUIRED`, falta el plugin: volver a `GATEWAY_MODE=dbless` (§3.1)
+> y repetir la sincronización.
 
 Luego publicar `docs/openapi.json` en **Konnect → Dev Portal** y verificar en
 **Gateway Manager → Data Plane Nodes** que el nodo de Railway aparece `Connected`
