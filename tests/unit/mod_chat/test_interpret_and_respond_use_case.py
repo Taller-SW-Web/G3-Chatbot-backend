@@ -551,6 +551,33 @@ async def test_context_is_summary_plus_last_12_messages_without_tool_rows():
 
 
 @pytest.mark.asyncio
+async def test_system_prompt_routes_a_named_purchase_before_search():
+    uc, conv, _, _, llm, _ = build(
+        [reply("ok")], history=[(MessageRole.ASSISTANT, "Aquí tienes las Adidas Duramo.")],
+    )
+    await run(uc, conv, "quiero las adidas duramo, talla 38 en negro")
+
+    prompt = llm.calls[0][0][0].content[0].text
+    purchase = "llama directamente a agregar_al_carrito, no a buscar_productos"
+    assert purchase in prompt
+    assert prompt.index(purchase) < prompt.index("usa buscar_productos.")
+    assert 'nombre="Adidas Duramo", talla="38", color="negro"' in prompt
+
+
+@pytest.mark.asyncio
+async def test_system_prompt_keeps_known_variant_attributes_when_asking_for_one():
+    uc, conv, _, _, llm, _ = build(
+        [reply("ok")], history=[(MessageRole.ASSISTANT, "Aquí tienes las Adidas Duramo.")],
+    )
+    await run(uc, conv, "en 38")
+
+    prompt = llm.calls[0][0][0].content[0].text
+    assert "envía los atributos que el cliente ya dio y omite los que falten" in prompt
+    assert "pregunta solo por el atributo que la herramienta indique como faltante" in prompt
+    assert "sin elegir un valor ni repetir la búsqueda" in prompt
+
+
+@pytest.mark.asyncio
 async def test_system_prompt_introduces_the_assistant_only_on_the_first_reply():
     """SPEC-05 Req. 12 · Scenario: Presentación en la primera respuesta."""
     uc, conv, _, _, llm, _ = build([reply("a")])

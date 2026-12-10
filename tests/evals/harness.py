@@ -5,8 +5,8 @@ is fake: catalog and cart use cases run over the deterministic seed data and
 in-memory repositories. `RecordingToolExecutor` keeps the exact tool calls and
 results so the eval can assert on tools, arguments and data instead of text.
 
-The eval cases must never invent prices or stock: the fake data comes from the
-same `seeds/` that `MODULES_MODE=fake` uses (SPEC-06, SPEC-09, SPEC-11).
+The eval cases must never invent prices or stock: the tool data comes from
+the `MODULES_MODE=fake` seeds or explicit test fixtures (SPEC-06, SPEC-09, SPEC-11).
 """
 from __future__ import annotations
 
@@ -207,14 +207,16 @@ class ShoppingWorld:
         *,
         tools: ToolExecutorPort | None = None,
         timeout_seconds: float = 60.0,
+        catalog: FakeCatalogPort | None = None,
+        inventory: FakeInventoryPort | None = None,
     ) -> None:
         self.caller = CallerIdentity(customer_id=uuid.uuid4())
         self.conversations = FakeConversations(self.caller)
         self.messages = FakeMessages()
         self.uow = FakeUow()
         self.llm = RecordingLLMProvider(llm)
-        self.catalog = FakeCatalogPort()
-        self.inventory = FakeInventoryPort()
+        self.catalog = catalog if catalog is not None else FakeCatalogPort()
+        self.inventory = inventory if inventory is not None else FakeInventoryPort()
         self.context = FakeConversationContext(self.conversations)
         self.catalog_use_case = ManageCatalogUseCase(
             self.catalog, self.inventory, self.context, self.uow
