@@ -25,6 +25,7 @@ from src.modules.mod_chat.adapters.http.chatbot_router import (
     create_chatbot_router,
 )
 from src.modules.mod_chat.adapters.http.feedback_router import create_feedback_router
+from src.modules.mod_chat.adapters.openai_domain_classifier import OpenAIDomainClassifier
 from src.modules.mod_chat.adapters.openai_nlp_adapter import OpenAILLMProvider
 from src.modules.mod_chat.adapters.pillow_image_processor import PillowImageProcessor
 from src.modules.mod_chat.adapters.reaction_postgres_adapter import ReactionPostgresAdapter
@@ -54,6 +55,7 @@ from src.modules.mod_chat.application.tools.postventa_handlers import (
     build_postventa_confirmation_tools,
     build_postventa_handlers,
 )
+from src.modules.mod_chat.ports.domain_classifier_port import DomainClassifier
 from src.modules.mod_chat.ports.llm_provider_port import LLMProvider
 from src.modules.mod_chat.ports.tool_executor_port import ToolExecutorPort
 from src.modules.mod_orders.public import provide_orders_service
@@ -176,6 +178,19 @@ def provide_llm_provider(settings: Settings | None = None) -> LLMProvider:
     raise ValueError(f"Unknown LLM_PROVIDER {settings.llm_provider!r} (supported: openai, fake)")
 
 
+def provide_domain_classifier(settings: Settings | None = None) -> DomainClassifier | None:
+    """Domain guardrail for turns with images (#327). None when disabled or when no real model is configured."""
+    settings = settings or get_settings()
+    if not settings.domain_classifier_enabled or settings.llm_provider != "openai":
+        return None
+    return OpenAIDomainClassifier(
+        api_key=settings.llm_api_key,
+        model=settings.domain_classifier_model or settings.llm_model,
+        timeout_seconds=settings.llm_timeout_seconds,
+        reasoning_effort=settings.llm_reasoning_effort,
+    )
+
+
 def provide_tool_executor(session: AsyncSession) -> ToolExecutorPort:
     """Tool registry with handlers bound to this request's database session."""
     return RegistryToolAdapter(provide_tool_registry(session))
@@ -231,6 +246,7 @@ def build_interpret_and_respond(session: AsyncSession) -> InterpretAndRespondUse
         llm_timeout_seconds=settings.llm_timeout_seconds,
         sanitize_text=sanitize_sensitive_text,
         attachments=provide_attachment_service(session),
+        domain_classifier=provide_domain_classifier(settings),
     )
 
 
@@ -315,6 +331,7 @@ __all__ = [
     "provide_attachment_service",
     "provide_chatbot_service",
     "provide_conversation_context",
+    "provide_domain_classifier",
     "provide_feedback_service",
     "provide_interpret_and_respond",
     "provide_llm_provider",

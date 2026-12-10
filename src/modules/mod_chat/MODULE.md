@@ -66,6 +66,14 @@ la base de datos (#255).
   liga los adjuntos al mensaje y los pasa al LLM como `ImagePart` base64 (máx.
   6 imágenes por turno; nunca URLs). Sin visión, el texto sigue funcionando y
   un mensaje solo-imagen degrada con el aviso correspondiente.
+- Guardarraíl de dominio (#327): si el contexto del turno lleva imágenes (las del
+  mensaje o las recientes reenviadas), `DomainClassifier` (Responses API, salida
+  JSON estructurada, `DOMAIN_CLASSIFIER_ENABLED`, `DOMAIN_CLASSIFIER_MODEL`, por
+  defecto `LLM_MODEL`) juzga el texto actual con esas imágenes. Si es ajeno a la
+  tienda no hay llamada al LLM principal ni a herramientas: se responde y persiste
+  el rechazo canónico (`OUT_OF_DOMAIN_TEXT`) con las acciones rápidas. Si el
+  clasificador falla o expira, el turno sigue normal (fail-open) y se registra un
+  aviso.
 - Un job horario borra `PENDING` de más de 24 h y archivos huérfanos.
 
 ## Retroalimentación (SPEC-24)
