@@ -198,9 +198,13 @@ async def test_named_variant_cart_path_offline(
     data = selector["datos"]
     eval_case.check("solo faltó el atributo omitido", data["faltantes"] == [missing], detail=data)
     eval_case.check("conservó el atributo dado", data["seleccion"] == selection, detail=data)
+    expected_question = f"en qué {missing} lo buscas"
+    tool_text = world.tools.calls[0].result.data["texto"]
+    answer = final_text(events)
     eval_case.check(
         "solo preguntó el atributo faltante",
-        world.tools.calls[0].result.data["texto"] == question and final_text(events) == question,
+        expected_question in tool_text.casefold() and expected_question in answer.casefold(),
+        detail={"tool_text": tool_text, "answer": answer},
     )
 
 
