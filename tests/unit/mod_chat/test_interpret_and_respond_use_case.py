@@ -2,6 +2,7 @@
 import asyncio
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -19,6 +20,7 @@ from src.modules.mod_chat.application.interpret_and_respond_use_case import (
     MAX_ITERATIONS,
     InterpretAndRespondUseCase,
     InvalidMessageError,
+    _Turn,
     derive_title,
 )
 from src.modules.mod_chat.ports.chatbot_service_port import ConversationNotFoundError
@@ -204,7 +206,7 @@ async def test_final_output_only_keeps_amounts_authorized_by_successful_tools():
 
     events = await run(uc, conv)
 
-    assert events[-1].message.text == "Total S/ 199.90; envío [importe no verificado]"
+    assert events[-1].message.text == "Total S/ 199.90; envío ese importe"
 
 
 @pytest.mark.asyncio
@@ -224,7 +226,7 @@ async def test_amounts_in_tool_blocks_and_texto_are_authorized_in_the_same_turn(
     events = await run(uc, conv)
 
     assert events[-1].message.text == (
-        "Cuesta S/ 279.90 (antes S/ 329.90), no [importe no verificado]")
+        "Cuesta S/ 279.90 (antes S/ 329.90), no ese importe")
 
 
 @pytest.mark.asyncio
@@ -242,7 +244,7 @@ async def test_cart_block_totals_and_line_products_are_authorized():
     events = await run(uc, conv)
 
     assert events[-1].message.text == (
-        "El total es S/ 559.80: 2 x S/ 279.90 = S/ 559.80, descuento S/ 100.00; envío [importe no verificado]")
+        "El total es S/ 559.80: 2 x S/ 279.90 = S/ 559.80, descuento S/ 100.00; envío ese importe")
 
 
 @pytest.mark.asyncio
@@ -254,7 +256,7 @@ async def test_amounts_from_recent_persisted_blocks_stay_quotable_in_later_turns
 
     events = await run(uc, conv, "¿cuánto cuesta?")
 
-    assert events[-1].message.text == "Sigue en S/ 279.90 y no en [importe no verificado]"
+    assert events[-1].message.text == "Sigue en S/ 279.90 y no en ese importe"
 
 
 @pytest.mark.asyncio
@@ -264,7 +266,7 @@ async def test_never_seen_amount_is_still_replaced_with_history_present():
 
     events = await run(uc, conv)
 
-    assert events[-1].message.text == "Cuesta [importe no verificado]"
+    assert events[-1].message.text == "Cuesta ese importe"
 
 
 @pytest.mark.asyncio
@@ -299,7 +301,7 @@ async def test_failed_tool_result_does_not_authorize_commercial_amounts():
 
     events = await run(uc, conv)
 
-    assert events[-1].message.text == "Total [importe no verificado]"
+    assert events[-1].message.text == "Total ese importe"
 
 
 @pytest.mark.asyncio
@@ -693,3 +695,106 @@ async def test_image_only_without_vision_degrades_but_text_still_works():
     assert any(isinstance(event, DegradedEvent) and event.reason == "image_unavailable" for event in events)
     final = next(event for event in events if isinstance(event, FinalEvent))
     assert "No pude analizar la imagen" in final.message.text
+
+
+def _search_world(reply_text, arguments, *, code="OK"):
+    tools = FakeToolExecutor({"buscar_productos": ToolResult(code, {"total": 0})})
+    return build(
+        [tool_turn("c1", "buscar_productos", arguments), reply(reply_text)], tools=tools
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("customer_text,arguments", [
+    ("tienes zapatillas de menos de 300 soles?", {"q": "zapatillas", "precioMax": 300}),
+    ("zapatillas por debajo de 300", {"q": "zapatillas", "precioMax": 300}),
+    ("zapatillas hasta S/ 300", {"q": "zapatillas", "precioMax": "300.00"}),
+    ("zapatillas desde 100", {"q": "zapatillas", "precio_min": 100}),
+])
+async def test_price_filter_echoed_from_customer_message_is_kept(customer_text, arguments):
+    amount = "S/ 100" if "precio_min" in arguments else "S/ 300"
+    uc, conv, _, _, _, _ = _search_world(f"No encontré zapatillas por menos de {amount}", arguments)
+
+    events = await run(uc, conv, customer_text)
+
+    assert events[-1].message.text == f"No encontré zapatillas por menos de {amount}"
+
+
+def test_budget_argument_is_authorized_only_with_customer_evidence():
+    turn = _Turn()
+    turn.set_customer_text("tengo un presupuesto de S/ 300")
+    turn.authorize_filter_arguments({"presupuestoMax": 300, "precioMax": 450, "precio_min": "x"})
+    assert turn.authorized_amounts == {Decimal("300")}
+
+
+@pytest.mark.asyncio
+async def test_price_filter_not_in_customer_message_is_replaced():
+    uc, conv, _, _, _, _ = _search_world(
+        "No encontré zapatillas por menos de S/ 500", {"q": "zapatillas", "precioMax": 500}
+    )
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "No encontré zapatillas por menos de ese importe"
+
+
+@pytest.mark.asyncio
+async def test_customer_amount_in_another_argument_is_not_authorized():
+    uc, conv, _, _, _, _ = _search_world("Cuesta S/ 300", {"q": "300", "talla": "300"})
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "Cuesta ese importe"
+
+
+@pytest.mark.asyncio
+async def test_invented_product_price_is_still_replaced_with_a_customer_filter():
+    uc, conv, _, _, _, _ = _search_world(
+        "Menos de S/ 300 hay las Nike a S/ 199.90", {"q": "zapatillas", "precioMax": 300}
+    )
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "Menos de S/ 300 hay las Nike a ese importe"
+
+
+@pytest.mark.asyncio
+async def test_failed_tool_call_does_not_authorize_its_price_filter():
+    uc, conv, _, _, _, _ = _search_world(
+        "No encontré nada por menos de S/ 300", {"q": "zapatillas", "precioMax": 300},
+        code="SERVICIO_NO_DISPONIBLE",
+    )
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "No encontré nada por menos de ese importe"
+
+
+@pytest.mark.asyncio
+async def test_price_filter_authorization_does_not_leak_to_the_next_turn():
+    uc, conv, _, _, _, _ = _search_world(
+        "Menos de S/ 300", {"q": "zapatillas", "precioMax": 300}
+    )
+    await run(uc, conv, "zapatillas por debajo de 300")
+    # A fresh turn without a tool call has no filter evidence.
+    uc2, conv2, _, _, _, _ = build([reply("Sigue siendo S/ 300")])
+
+    events = await run(uc2, conv2, "gracias")
+
+    assert events[-1].message.text == "Sigue siendo ese importe"
+
+
+@pytest.mark.asyncio
+async def test_corrected_replies_never_expose_placeholders():
+    tools = FakeToolExecutor({"ver_carrito": ToolResult("OK", {"currency": "PEN", "total": "1.00"})})
+    uc, conv, _, _, _, _ = build(
+        [tool_turn("c1", "ver_carrito", {}),
+         reply("Total S/ 999.00 con 40% de descuento y envío S/ 25.00")],
+        tools=tools,
+    )
+
+    events = await run(uc, conv)
+
+    text = events[-1].message.text
+    assert text == "Total ese importe con ese descuento y envío ese importe"
+    assert "[" not in text and "no verificado" not in text

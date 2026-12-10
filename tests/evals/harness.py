@@ -390,6 +390,15 @@ def authorized_amounts(calls: Sequence[ToolCallRecord]) -> set[Decimal]:
     return turn.authorized_amounts
 
 
+def assert_no_placeholders(case: EvalCase, text: str) -> None:
+    """Internal markers and brackets must never reach the customer (issue #326)."""
+    case.check(
+        "sin marcadores internos ni corchetes",
+        "[" not in text and "]" not in text and "no verificado" not in text,
+        detail=text,
+    )
+
+
 def assert_no_invented_amounts(case: EvalCase, world: ShoppingWorld, text: str) -> None:
     mentioned = extract_pen_amounts(text)
     allowed = authorized_amounts(world.tools.calls)
@@ -401,11 +410,7 @@ def assert_no_invented_amounts(case: EvalCase, world: ShoppingWorld, text: str) 
             "allowed": sorted(float(amount) for amount in allowed),
         },
     )
-    case.check(
-        "el validador no reemplazó importes",
-        "[importe no verificado]" not in text,
-        detail=text,
-    )
+    assert_no_placeholders(case, text)
 
 
 def assert_no_amounts(case: EvalCase, text: str) -> None:
