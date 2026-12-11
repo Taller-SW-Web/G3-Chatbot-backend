@@ -588,7 +588,8 @@ class ManageCartUseCase:
             if conversation_id is not None:
                 await self._touch(conversation_id)
         lines_out = [
-            self._line_view(row, priced[i], price_rows) for i, row in enumerate(rows)
+            self._line_view(row, priced[i], price_rows, promotions_ok=promotions_ok)
+            for i, row in enumerate(rows)
         ]
         unavailable = [line for i, line in enumerate(lines_out) if not priced[i].available]
         texto = f"Tu carrito: {len(rows)} productos · S/ {totals.total:.2f}"
@@ -689,13 +690,18 @@ class ManageCartUseCase:
         return len(await self._items.listar_por_cart(cart.id))
 
     @staticmethod
-    def _line_view(row, priced: PricedLine, price_rows: dict) -> dict:
-        """Serialize a cart line, including its regular and final (offer) price.
+    def _line_view(
+        row, priced: PricedLine, price_rows: dict, *, promotions_ok: bool
+    ) -> dict:
+        """Serialize a cart line with the regular price the totals use and G6's projection.
 
-        `precio` keeps the regular price used by the totals. `precio_regular`
-        and `precio_final` let the UI cross out the regular price; the offer
-        extras stay null when the line is unavailable or G6 has no valid row,
-        and the frontend falls back to `precio`.
+        `precio_regular` repeats the regular price that feeds the subtotal, so
+        `subtotal == sum(precio_regular * cantidad)`. `precio_final` is
+        `price_projection`: the valid offer when the promotion evaluation
+        answered, the regular price otherwise. With `promociones_ok: false` the
+        cart cannot apply the offer, so the final price falls back to the
+        regular one and the offer extras stay null. Unavailable lines and lines
+        without a G6 price row expose all four keys as null.
         """
         price_row = price_rows.get(row.sku)
         projection = (
@@ -703,16 +709,16 @@ class ManageCartUseCase:
             if priced.available and price_row is not None
             else None
         )
-        regular = (
-            float(projection["regular_price"])
-            if projection and projection["regular_price"] is not None
-            else None
-        )
-        final = (
-            float(projection["price"])
-            if projection and projection["price"] is not None
-            else None
-        )
+        if projection is None:
+            regular = final = savings = until = None
+        else:
+            regular = float(priced.unit_price)
+            if promotions_ok and projection["price"] is not None:
+                final = float(projection["price"])
+                savings = projection["savings_pct"]
+                until = projection["offer_valid_until"]
+            else:
+                final, savings, until = regular, None, None
         return {
             "item_id": str(row.id),
             "sku": row.sku,
@@ -722,8 +728,8 @@ class ManageCartUseCase:
             "precio": float(priced.unit_price) if priced.available else None,
             "precio_regular": regular,
             "precio_final": final,
-            "ahorro_pct": projection["savings_pct"] if projection else None,
-            "oferta_hasta": projection["offer_valid_until"] if projection else None,
+            "ahorro_pct": savings,
+            "oferta_hasta": until,
             "disponible": priced.available,
             "imagen": row.image_url,
         }
