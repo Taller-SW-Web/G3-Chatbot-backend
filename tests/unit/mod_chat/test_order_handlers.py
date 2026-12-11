@@ -15,6 +15,7 @@ from src.modules.mod_chat.application.tools.order_handlers import (
     NOT_FOUND_TEXT,
     build_order_handlers,
 )
+from src.modules.mod_orders.public import NotificationError
 from src.shared.application.tools.tool_registry import ExecutionContext
 from src.shared.domain.module_errors import ModuleRequestError
 
@@ -82,11 +83,9 @@ async def test_tracking_malformed_order_id_reprompts_without_calling_sales(malfo
     [
         ("PED-2026-99999", 404),  # inexistente
         ("PED-2026-00002", 403),  # pedido de otra cuenta
-        ("PED-2026-00003", 400),  # rechazo de formato/validación por Ventas
-        ("PED-2026-00004", 422),  # rechazo semántico por Ventas
     ],
 )
-async def test_nonexistent_foreign_or_rejected_order_returns_rn_sgt_03(
+async def test_nonexistent_or_foreign_order_returns_rn_sgt_03(
     pedido_id: str, status: int
 ):
     orders = _mock_orders_port()
@@ -101,6 +100,98 @@ async def test_nonexistent_foreign_or_rejected_order_returns_rn_sgt_03(
     assert result.data["texto"] == NOT_FOUND_TEXT
     assert "No puedo consultar" not in result.data["texto"]
     assert result.data["bloques"][0]["datos"]["acciones"][0]["id"] == "CONSULTAR_PEDIDOS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 422])
+async def test_sales_validation_rejection_reprompts_instead_of_claiming_not_found(status: int):
+    orders = _mock_orders_port()
+    orders.get_order_detail.side_effect = ModuleRequestError(
+        "sales", status, "VALIDACION", "invalid"
+    )
+    handler = build_order_handlers(orders)["consultar_pedidos"]
+
+    result = await handler(
+        OrderQueryArguments(pedidoId="PED-2026-00891"), _authenticated_context()
+    )
+
+    assert result.code == "OK"
+    assert result.data["texto"] == INVALID_ORDER_ID_TEXT
+    assert "No encontré" not in result.data["texto"]
+
+
+@pytest.mark.asyncio
+async def test_foreign_order_detected_by_ownership_returns_rn_sgt_03():
+    orders = _mock_orders_port()
+    orders.get_order_detail.side_effect = NotificationError(
+        "RECURSO_NO_ENCONTRADO", "No encontré ese pedido en tu cuenta."
+    )
+    handler = build_order_handlers(orders)["consultar_pedidos"]
+
+    result = await handler(
+        OrderQueryArguments(pedidoId="PED-2026-00002"), _authenticated_context()
+    )
+
+    assert result.code == "OK"
+    assert result.data["texto"] == NOT_FOUND_TEXT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pedido_id",
+    ["PED-2026-00891", "123e4567-e89b-12d3-a456-426614174000"],
+)
+async def test_valid_order_ids_are_forwarded_to_sales(pedido_id: str):
+    orders = _mock_orders_port()
+    orders.get_order_detail.return_value = {
+        "pedidoId": pedido_id,
+        "estado": "CREADO",
+        "estadoEtiqueta": "Pedido creado",
+        "total": 10.0,
+        "fechaCreacion": "2026-12-01T00:00:00Z",
+        "historial": [],
+        "items": [],
+    }
+    handler = build_order_handlers(orders)["consultar_pedidos"]
+
+    result = await handler(OrderQueryArguments(pedidoId=pedido_id), _authenticated_context())
+
+    assert result.code == "OK"
+    orders.get_order_detail.assert_awaited_once()
+    assert orders.get_order_detail.await_args.args[1] == pedido_id
+
+
+@pytest.mark.asyncio
+async def test_sales_5xx_with_valid_id_stays_unavailable():
+    orders = _mock_orders_port()
+    orders.get_order_detail.side_effect = ModuleRequestError(
+        "sales", 503, "SERVICIO_NO_DISPONIBLE", "down"
+    )
+    handler = build_order_handlers(orders)["consultar_pedidos"]
+
+    result = await handler(
+        OrderQueryArguments(pedidoId="PED-2026-00891"), _authenticated_context()
+    )
+
+    assert result.code == "OK"
+    assert result.data["texto"] == "No puedo consultar tus pedidos en este momento. ¿Quieres reintentar?"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 422])
+async def test_tracking_rejected_id_reprompts(status: int):
+    orders = _mock_orders_port()
+    orders.get_order_detail.side_effect = ModuleRequestError(
+        "sales", status, "VALIDACION", "invalid"
+    )
+    handler = build_order_handlers(orders)["consultar_seguimiento"]
+
+    result = await handler(
+        TrackingArguments(pedidoId="PED-2026-00891"), _authenticated_context()
+    )
+
+    assert result.code == "OK"
+    assert result.data["texto"] == INVALID_ORDER_ID_TEXT
 
 
 @pytest.mark.asyncio

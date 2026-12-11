@@ -244,10 +244,16 @@ def build_order_handlers(orders: OrdersQueryPort) -> dict[str, Any]:
         except ModuleRequestError as exc:
             if exc.status == 401:
                 return _requiere_sesion("consultar_pedidos", args)
-            if exc.status in (400, 403, 404, 422):
+            if exc.status in (403, 404):
+                return order_not_found()
+            if exc.status in (400, 422):
+                return order_invalid_format()
+            return order_unavailable()
+        except NotificationError as exc:
+            if exc.code == "RECURSO_NO_ENCONTRADO":
                 return order_not_found()
             return order_unavailable()
-        except (ModuleUnavailableError, NotificationError):
+        except ModuleUnavailableError:
             return order_unavailable()
 
     async def consultar_seguimiento(args: Any, context: ExecutionContext) -> ToolResult:
@@ -267,11 +273,17 @@ def build_order_handlers(orders: OrdersQueryPort) -> dict[str, Any]:
         except ModuleRequestError as exc:
             if exc.status == 401:
                 return _requiere_sesion("consultar_seguimiento", args)
-            if exc.status in (400, 403, 404, 422):
+            if exc.status in (403, 404):
                 return order_not_found()
+            if exc.status in (400, 422):
+                return order_invalid_format()
             return order_unavailable(
                 "CONSULTAR_SEGUIMIENTO", {"pedidoId": order_id})
-        except (ModuleUnavailableError, NotificationError):
+        except NotificationError as exc:
+            if exc.code == "RECURSO_NO_ENCONTRADO":
+                return order_not_found()
+            return order_unavailable("CONSULTAR_SEGUIMIENTO", {"pedidoId": order_id})
+        except ModuleUnavailableError:
             return order_unavailable("CONSULTAR_SEGUIMIENTO", {"pedidoId": order_id})
         # SPEC-18 Req. 3: the UI gets the whitelist including `recibidoPor`; the
         # registry adapter strips blocks before the model sees anything.
