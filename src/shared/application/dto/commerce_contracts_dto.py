@@ -431,6 +431,21 @@ class OrderHistoryMilestoneDTO(BaseModel):
     motivo: str | None = None
 
 
+class OrderPaymentDTO(BaseModel):
+    """Payment breakdown as published by Ventas in `PedidoDetalle.pago` (SPEC-17)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    subtotal: float | None = None
+    descuentoCupon: float | None = None
+    costoEnvio: float | None = None
+    total: float | None = None
+    moneda: str | None = None
+    metodoPago: str | None = None
+    estado: str | None = None
+    codigoCupon: str | None = None
+
+
 class OrderDetailResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -443,6 +458,7 @@ class OrderDetailResponse(BaseModel):
     fechaCreacion: str
     items: list[OrderLineItemDTO] = Field(default_factory=list)
     envio: dict[str, Any] | None = None
+    pago: OrderPaymentDTO | None = None
     historial: list[OrderHistoryMilestoneDTO] = Field(default_factory=list)
     seguimientoDisponible: bool = False
     csatEnviado: bool = False

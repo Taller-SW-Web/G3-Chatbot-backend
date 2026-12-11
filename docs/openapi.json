@@ -1233,6 +1233,16 @@
             ],
             "title": "Motivoanulacion"
           },
+          "pago": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderPaymentDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pedidoId": {
             "title": "Pedidoid",
             "type": "string"
@@ -1373,6 +1383,101 @@
           }
         },
         "title": "OrderListResponse",
+        "type": "object"
+      },
+      "OrderPaymentDTO": {
+        "description": "Payment breakdown as published by Ventas in `PedidoDetalle.pago` (SPEC-17).",
+        "properties": {
+          "codigoCupon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigocupon"
+          },
+          "costoEnvio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costoenvio"
+          },
+          "descuentoCupon": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descuentocupon"
+          },
+          "estado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estado"
+          },
+          "metodoPago": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metodopago"
+          },
+          "moneda": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moneda"
+          },
+          "subtotal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtotal"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "title": "OrderPaymentDTO",
         "type": "object"
       },
       "OrderSummaryItemDTO": {

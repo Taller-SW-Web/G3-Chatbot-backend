@@ -61,6 +61,9 @@ página fuera de rango responde `400 VALIDACION` sin consultar la base ni G5
   entrega a la bandeja `FEEDBACK_INBOX_EMAIL` con el `EmailSender` de SPEC-16.
 - El detalle de pedido incluye `csatEnviado` leído de `order_ref.csat_sent`
   (solo si existe la fila local), para que el frontend no repita la encuesta.
+- El detalle proyecta `pago` (`subtotal`, `descuentoCupon`, `costoEnvio`,
+  `total`, `moneda`, `metodoPago`, `estado`, `codigoCupon`) tal como lo publica
+  G5; los campos nulos no se inventan (backend#361).
 
 ## Pruebas
 
