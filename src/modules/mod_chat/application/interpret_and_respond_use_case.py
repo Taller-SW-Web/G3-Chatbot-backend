@@ -34,8 +34,10 @@ from src.modules.mod_chat.application.tools.action_dispatcher import QUICK_ACTIO
 from src.modules.mod_chat.domain.degraded_mode import DegradedMode
 from src.modules.mod_chat.domain.output_validator import OutputValidator, extract_pen_amounts
 from src.modules.mod_chat.ports.chatbot_service_port import ConversationNotFoundError
+from src.modules.mod_chat.ports.domain_classifier_port import DomainClassifier
 from src.modules.mod_chat.ports.llm_provider_port import (
     Completed,
+    ImagePart,
     LLMError,
     LLMEvent,
     LLMMessage,
@@ -65,6 +67,7 @@ from src.shared.domain.request_context import correlation_id_var
 logger = logging.getLogger(__name__)
 
 CONTEXT_MESSAGES = 12  # ADR-0005: summary + last 12 messages
+MAX_GUARDRAIL_IMAGES = 6  # SPEC-23: same per-turn cap the turn context uses, never a longer classifier payload
 MAX_ITERATIONS = 5  # ADR-0005: LLM calls per customer message
 MAX_VALIDATION_FAILURES = 1  # SPEC-05 Req. 6: invalid tool arguments get at most 1 retry
 TITLE_MAX_CHARS = 40  # SPEC-05 Req. 1 (matches ck_conversation_title_length)
@@ -91,6 +94,13 @@ ITERATION_LIMIT_TEXT = (
 INVALID_ARGUMENTS_TEXT = "No entendí bien lo que necesitas, ¿puedes darme más detalle?"
 IMAGE_DEGRADED_TEXT = (
     "No pude analizar la imagen en este momento. Cuéntame con palabras qué buscas y te ayudo."
+)
+
+# Canonical refusal of the image domain guardrail (#327, SPEC-05 Req. 3). It is persisted verbatim instead of any
+# model text, so an off-domain image turn leaves no precedent in the history that later turns could follow.
+OUT_OF_DOMAIN_TEXT = (
+    "Solo puedo ayudarte con compras en nuestra tienda deportiva: productos, pedidos y postventa. "
+    "¿Qué te gustaría hacer?"
 )
 
 _MONEY_EVIDENCE_KEYS = frozenset({
@@ -133,11 +143,14 @@ class InterpretAndRespondUseCase:
         output_validator: OutputValidator | None = None,
         degraded_mode: DegradedMode | None = None,
         attachments=None,
+        domain_classifier: DomainClassifier | None = None,
+        domain_classifier_timeout_seconds: float = 3.0,
     ):
         """`sanitize_text` redacts sensitive data (SPEC-05 Req. 9) before persistence or prompting.
 
         The production container supplies SensitiveDataFilter. The identity default keeps direct
         constructions explicit and convenient for tests and adapters that do not use the container.
+        `domain_classifier_timeout_seconds` is the guardrail's own budget, independent of `llm_timeout_seconds`.
         """
         self._conversations = conversations
         self._messages = messages
@@ -151,6 +164,8 @@ class InterpretAndRespondUseCase:
         self._output_validator = output_validator or OutputValidator()
         self._degraded_mode = degraded_mode or DegradedMode()
         self._attachments = attachments
+        self._domain_classifier = domain_classifier
+        self._classifier_timeout = domain_classifier_timeout_seconds
 
     @staticmethod
     def _supports_otp_kwarg(fn: Callable[..., str]) -> bool:
@@ -332,6 +347,17 @@ class InterpretAndRespondUseCase:
                     yield BlockEvent(block)
                 yield FinalEvent(final.message)
                 return
+            if images and await self._is_off_domain(conversation.id, customer_text, dialogue, images):
+                reply, refusal_blocks = self._out_of_domain_reply(
+                    {tool.name for tool in self._tools.definitions()}
+                )
+                final = await self._persist_reply(conversation.id, reply, refusal_blocks, turn, started)
+                logger.info("conversation %s turn refused: off-domain image guardrail", conversation.id)
+                yield TokenEvent(final.message.text)
+                for block in refusal_blocks:
+                    yield BlockEvent(block)
+                yield FinalEvent(final.message)
+                return
             context = self._build_context(conversation, dialogue, images)
             turn.authorize_history(dialogue)
             tool_definitions = self._tools.definitions()
@@ -472,6 +498,56 @@ class InterpretAndRespondUseCase:
             final.latency_ms,
         )
         yield FinalEvent(final.message)
+
+    async def _is_off_domain(
+        self,
+        conversation_id: uuid.UUID,
+        customer_text: str,
+        dialogue: Sequence[Message],
+        images: Mapping[uuid.UUID, Sequence[ImagePart]],
+    ) -> bool:
+        """Domain guardrail for turns whose context carries images (#327).
+
+        Judges the current customer text with the most recent images the model would see, capped at
+        `MAX_GUARDRAIL_IMAGES` per turn (SPEC-23). The classifier has its own budget
+        (`DOMAIN_CLASSIFIER_TIMEOUT_SECONDS`), so it never spends the main turn's `llm_timeout_seconds`.
+        Fails open: a classifier error, timeout or unusable output logs a warning and lets the normal turn
+        (hardened prompt) run.
+        """
+        if self._domain_classifier is None:
+            return False
+        ordered = [part for message in dialogue for part in images.get(message.id, ())]
+        if not ordered:
+            return False
+        try:
+            verdict = await asyncio.wait_for(
+                self._domain_classifier.classify(customer_text, ordered[-MAX_GUARDRAIL_IMAGES:]),
+                self._classifier_timeout,
+            )
+        except Exception as exc:  # fail open, never surface a classifier failure to the customer
+            logger.warning(
+                "domain_classifier_failed conversation_id=%s error=%s", conversation_id, type(exc).__name__
+            )
+            return False
+        if not verdict.in_domain:
+            logger.info(
+                "domain_classifier_off_domain conversation_id=%s category=%s", conversation_id, verdict.category
+            )
+        return not verdict.in_domain
+
+    @staticmethod
+    def _out_of_domain_reply(available_tools: set[str]) -> tuple[str, list[dict[str, Any]]]:
+        """Canonical refusal plus the quick actions whose tools are available (same filter as the degraded menu)."""
+        actions = [
+            {"id": action_id, "etiqueta": label}
+            for action_id, label in QUICK_ACTIONS
+            if QUICK_ACTION_TO_TOOL.get(action_id) in available_tools
+        ]
+        if not actions:
+            return OUT_OF_DOMAIN_TEXT, []
+        return OUT_OF_DOMAIN_TEXT, [
+            {"id": str(uuid.uuid4()), "tipo": "ACCIONES_RAPIDAS", "acciones": actions}
+        ]
 
     def _build_context(
         self,

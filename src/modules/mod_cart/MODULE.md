@@ -64,6 +64,42 @@ cero. El checkout lo trata como carrito desactualizado y no crea el pedido.
 depender de que el cliente vuelva a abrir el carrito.
 Detalle en [`docs/checkout-consistencia.md`](../../../docs/checkout-consistencia.md).
 
+## Precios por línea en `GET /carrito`
+
+`CARRITO.datos.lineas[]` añade cuatro claves **aditivas** por línea; el resto del
+bloque y los importes no cambian. No son un segundo precio de cobro: la
+autoridad del importe es `subtotal`/`descuentos`/`total` (`TotalsCalculator`).
+
+| Clave | Tipo | Valor |
+|---|---|---|
+| `precio_regular` | `float \| null` | Precio de lista que usa el `subtotal`; `precio` repite el mismo importe en las líneas disponibles. |
+| `precio_final` | `float \| null` | Proyección de `price_projection`: la oferta vigente o, si no hay, el regular. |
+| `ahorro_pct` | `int \| null` | Ahorro de la oferta redondeado (`ROUND_HALF_UP`); `null` sin oferta vigente. |
+| `oferta_hasta` | `string \| null` | Fin de vigencia de la oferta en ISO-8601; `null` sin oferta o sin fecha de fin. |
+
+Las cuatro van en `null` cuando la línea no está disponible o G6 no devuelve
+fila de precio. `docs/openapi.json` no cambia: el bloque `CARRITO` es un
+`dict[str, Any]` genérico en el contrato y estas claves no alteran rutas,
+métodos, códigos ni el resto del payload.
+
+### Reconciliación con el total
+
+La spec fija `subtotal = Σ precio regular vigente × cantidad` y un único
+`discount_amount` por cesta. G6 entrega la oferta como descuento de esa misma
+evaluación: con los fixtures reales `g6_precios.json` y
+`g6_promocion_evaluacion.json` (`SKU-AUR-01`, 129.90 → 109.90) el carrito
+responde `precio_regular = 129.90`, `precio_final = 109.90`,
+`subtotal = 129.90`, un descuento de 20.00 y `total = 109.90`. Cuando la oferta
+es el único descuento, `total == Σ(precio_final × cantidad)`; la prueba está en
+`tests/unit/mod_cart/test_cart_line_prices.py`.
+
+Si G6 no puede evaluar promociones (`promociones_ok: false`), el carrito no
+aplica la oferta: el `subtotal`/`total` quedan en el precio regular,
+`precio_final` cae al regular, `ahorro_pct` y `oferta_hasta` van en `null`, y
+los avisos bloquean el checkout. `precio_final` describe el precio proyectado
+del SKU; el importe que se cobra es siempre `total`, y con una oferta única
+ambos coinciden.
+
 ## Correlación y observabilidad
 
 El middleware ASGI reutiliza el `X-Correlation-Id` entrante cuando es un UUID
