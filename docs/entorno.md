@@ -46,7 +46,8 @@ secreto para desarrollar**, salvo que quieras probar el chat con LLM real.
 | `LLM_API_KEY` | **Sí** | Lead del proyecto / cuenta del equipo | Vault del equipo |
 | `SECURITY_CLIENT_SECRET` | **Sí** | Dueño del módulo Seguridad (G7) | Vault del equipo |
 | `SECURITY_SUBSCRIPTION_KEY` | **Sí** | Dueño del módulo Seguridad (G7), clave de suscripción de API Management | Vault del equipo |
-| `SMTP_PASSWORD` | **Sí** | Buzón de Mailtrap del equipo | Vault del equipo |
+| `SMTP_PASSWORD` | **Sí** | Buzón de Mailtrap del equipo o proveedor SMTP | Vault del equipo |
+| `EMAIL_API_KEY` | **Sí** | Proveedor de envío (Resend por defecto), cuenta del equipo | Railway/Vault; nunca en el repo |
 | `NEXT_PUBLIC_API_BASE_URL` (frontend) | No | — | `.env.example` |
 | `API_PROXY_TARGET` (frontend) | No | — | `.env.example` |
 | `SONAR_TOKEN` | **Sí** | Admin de SonarCloud | GitHub → Secrets → Actions |
@@ -111,28 +112,72 @@ Dos detalles que cuestan tiempo si se pasan por alto:
 
 ### Correo de confirmación (`EMAIL_MODE`)
 
-`EMAIL_MODE` hace explícito el remitente de SPEC-16 y evita el fallo silencioso:
+`EMAIL_MODE` hace explícito el transporte de SPEC-16 y evita el fallo silencioso:
 
 | Valor | Requiere | Efecto |
 |---|---|---|
-| `smtp` | `SMTP_HOST` | Envío real por SMTP (Mailtrap en local). |
+| `api` | `EMAIL_API_KEY` y un remitente verificado (`EMAIL_API_FROM` o `SMTP_FROM`) | Envío real por **API HTTPS JSON** (Resend por defecto). **Opción B** para Railway Hobby (#356). |
+| `smtp` | `SMTP_HOST` | Envío real por SMTP (solo útil en el plan Pro de Railway; Mailtrap en local). |
 | `fake` | — | Remitente en memoria: no se envía nada; el flujo sigue funcionando. |
 
 Si se omite, el modo se deduce de `SMTP_HOST` (`smtp` si está, `fake` si no).
-En `APP_ENV=production` sin `SMTP_HOST` el arranque falla con un `ValueError`
-que pide `SMTP_HOST` o un `EMAIL_MODE=fake` explícito; `GET /health` publica
-`emailMode` con el remitente efectivo. `NOTIFICATION_SEND_INLINE=false` (por
-defecto) deja el envío al worker del outbox: `POST /pago` solo encola y un SMTP
-lento no bloquea la compra. Solo si el worker está deshabilitado se activa
-`NOTIFICATION_SEND_INLINE=true` como fallback documentado.
+En `APP_ENV=production` sin transporte el arranque falla con un `ValueError`
+que pide `SMTP_HOST`/`EMAIL_MODE=api` o un `EMAIL_MODE=fake` explícito; `GET /health`
+publica `emailMode` con el transporte efectivo (`fake`, `smtp` o `api`).
+`NOTIFICATION_SEND_INLINE=false` (por defecto) deja el envío al worker del
+outbox: `POST /pago` solo encola y un proveedor lento no bloquea la compra. Solo
+si el worker está deshabilitado se activa `NOTIFICATION_SEND_INLINE=true` como
+fallback documentado.
 
-> **Railway y correo real (#356).** Railway bloquea el SMTP saliente en Free,
-> Trial y Hobby; SMTP solo está disponible en el plan Pro. Si el workspace sigue
-> en Hobby, hace falta un proveedor por API HTTPS (adaptador pendiente) o cambiar
-> de plan. El sandbox de Mailtrap no sirve para producción: usa un proveedor real
-> con remitente verificado y, para SMTP, puerto 587 con STARTTLS (el adaptador no
-> soporta TLS implícito en 465). El enlace del correo abre
-> `/pedido?pedidoId=<id>`, no `/pedidos/<id>`.
+#### Opción B: API HTTPS (decisión para Railway Hobby, #356)
+
+Railway bloquea el SMTP saliente (puertos 25, 465 y 587) en Free, Trial y
+Hobby; SMTP solo está disponible desde el plan Pro y el bloqueo es por plan del
+workspace. La decisión para producción es `EMAIL_MODE=api`: un adaptador (`ApiEmailSender`)
+hace `POST` JSON por HTTPS a un endpoint compatible con Resend
+(`https://api.resend.com/emails` por defecto). El adaptador convierte 4xx, 5xx,
+timeouts y errores de red en `EmailDeliveryError`, así que se conservan los
+reintentos del outbox a los 1, 5 y 15 minutos. La API key va en
+`Authorization: Bearer` y nunca se registra; el destinatario solo aparece
+enmascarado (SEC-05, #288). Si el mensaje trae clave de idempotencia (las
+confirmaciones la derivan de pedido + reenvío), se envía como `Idempotency-Key`:
+un reintento tras un timeout no duplica el correo.
+
+| Variable | Obligatoria con `api` | Descripción |
+|---|---|---|
+| `EMAIL_MODE` | Sí | `api` |
+| `EMAIL_API_URL` | No (`https://api.resend.com/emails`) | URL HTTPS del endpoint de envío |
+| `EMAIL_API_KEY` | **Sí** | **Secreta**: solo en Railway y el vault; nunca en el repo ni en logs |
+| `EMAIL_API_FROM` | Sí, o `SMTP_FROM` | Remitente **verificado en el proveedor**, p. ej. `Botleta <no-reply@dominio.pe>` |
+| `EMAIL_API_TIMEOUT_SECONDS` | No (10) | Presupuesto por envío; un timeout se reintenta |
+
+**Proveedor y remitente.** No sirve el sandbox de Mailtrap (atrapa los correos
+y nunca llegan al cliente) ni un remitente `*.local` (se rechaza o va a spam).
+Hay que verificar un dominio propio con SPF y DKIM en el proveedor (o un correo
+individual si el proveedor lo permite). Con Resend sin dominio propio solo se
+puede enviar a la cuenta dueña de la API key: para clientes reales, verifica el
+dominio. El diseño es compatible con cualquier proveedor que acepte
+`{from, to, subject, html, text}`.
+
+**Activación (operativa, no requiere código):**
+
+1. Crear la API key en el proveedor y verificar el dominio/remitente.
+2. En Railway, servicio **API** (con `OUTBOX_DISPATCH_MODE=direct`, el worker
+   corre dentro del API): `EMAIL_MODE=api`, `EMAIL_API_KEY`, `EMAIL_API_FROM`,
+   `FRONTEND_BASE_URL` y `FEEDBACK_INBOX_EMAIL` reales.
+3. Si `OUTBOX_DISPATCH_MODE=broker`, repetir las mismas `EMAIL_*` en el servicio
+   **consumidor** (`python -m src.infrastructure.consumer`): es quien envía.
+4. **Redesplegar** los servicios tocados: cambiar variables no siempre reinicia
+   el proceso. En Hobby también hay reportes de que el bloqueo SMTP persiste sin
+   redeploy (irrelevante para `api`, pero aplica si se vuelve a `smtp`).
+5. Verificar `GET /health` → `"emailMode":"api"` y enviar una prueba con
+   `python scripts/verify_email.py --to <buzón real>` o una compra de prueba.
+   Confirmar que `notification` queda `SENT` y el outbox sin `SEND_EMAIL`
+   atascadas.
+
+**Enlace del correo.** Abre `/pedido?pedidoId=<id>` (con el id codificado una
+sola vez), no `/pedidos/<id>`: el frontend interpreta ese segmento como pestaña
+y mostraría el historial en "En proceso" en vez del detalle.
 
 Los endpoints de diagnóstico (`/health/dependencies`) y las métricas
 (`/metrics`), con sus alertas mínimas, están en
@@ -316,7 +361,7 @@ python -m src.infrastructure.consumer
 |---|---|---|
 | `RABBITMQ_URL` | Sí (falla al arrancar si falta) | `amqp://` o `amqps://`; **secreta**, solo en Railway y en los secretos de GitHub |
 | `RABBITMQ_PREFETCH` | No (10) | Mensajes sin confirmar por cola |
-| `DATABASE_URL`, `SALES_*`, `SECURITY_*`, `SMTP_*`, `MODULES_MODE` | Sí | Los mismos valores que el API, porque el consumidor llama a Ventas y envía correos |
+| `DATABASE_URL`, `SALES_*`, `SECURITY_*`, `SMTP_*`, `EMAIL_*`, `MODULES_MODE` | Sí | Los mismos valores que el API, porque el consumidor llama a Ventas y envía correos (con `EMAIL_MODE=api` necesita `EMAIL_API_KEY`/`EMAIL_API_FROM`) |
 | `PORT` | No (8000) | Puerto del healthcheck HTTP (`GET /health`); Railway lo inyecta |
 
 `GET /health` responde `200` mientras la conexión y las dos suscripciones están
