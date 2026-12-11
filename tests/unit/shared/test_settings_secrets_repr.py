@@ -12,6 +12,7 @@ SECRET_FIELDS = (
     "security_subscription_key",
     "security_client_secret",
     "smtp_password",
+    "email_api_key",
     "rabbitmq_url",
     "phone_otp_secret",
     "supabase_service_key",

@@ -42,9 +42,16 @@ página fuera de rango responde `400 VALIDACION` sin consultar la base ni G5
 - **G5 Ventas** `GET /pedidos/me`, `GET /pedidos/{id}` con el token del titular.
 - **G2 Despacho** `GET /seguimientos/pedidos/{id}` con service token, vía
   capacidad `dispatch_port`.
-- **SMTP** (`EMAIL_MODE=smtp` + `SMTP_HOST`) o el `FakeEmailSender` en memoria
-  (`EMAIL_MODE=fake`). Producción sin `SMTP_HOST` falla al arrancar salvo que
-  `EMAIL_MODE=fake` sea explícito; `/health` publica el modo efectivo.
+- **Proveedor de correo**: `EMAIL_MODE=api` envía JSON por HTTPS a un endpoint
+  compatible con Resend (`EMAIL_API_URL`, por defecto
+  `https://api.resend.com/emails`) con `EMAIL_API_KEY` y remitente verificado
+  (`EMAIL_API_FROM` o `SMTP_FROM`). Es la opción de producción en Railway Hobby,
+  que bloquea el SMTP saliente (#356). `EMAIL_MODE=smtp` + `SMTP_HOST` sigue
+  disponible (plan Pro o local); `EMAIL_MODE=fake` usa el `FakeEmailSender` en
+  memoria. Producción sin transporte falla al arrancar salvo `fake` explícito;
+  `/health` publica el modo efectivo. Los fallos HTTP/red se convierten en
+  `EmailDeliveryError` y conservan los reintentos 1/5/15 min; la API key y el
+  destinatario completo nunca se registran.
 - Tabla `notification` (propia); `order_ref`/`checkout`/`payment_attempt` y el
   outbox se leen/escriben a través de `mod-checkout.public`.
 
@@ -64,6 +71,22 @@ página fuera de rango responde `400 VALIDACION` sin consultar la base ni G5
 - El detalle proyecta `pago` (`subtotal`, `descuentoCupon`, `costoEnvio`,
   `total`, `moneda`, `metodoPago`, `estado`, `codigoCupon`) tal como lo publica
   G5; los campos nulos no se inventan (backend#361).
+
+## Transporte de correo (SPEC-16)
+
+| `EMAIL_MODE` | Adaptador | Uso |
+|---|---|---|
+| `api` | `ApiEmailSender` (`adapters/api_email_adapter.py`) | Producción en Railway Hobby: JSON por HTTPS al proveedor (Resend por defecto). Requiere `EMAIL_API_KEY` y `EMAIL_API_FROM` o `SMTP_FROM`. |
+| `smtp` | `SmtpEmailSender` | Plan Pro de Railway o local; requiere `SMTP_HOST` (587 + STARTTLS). |
+| `fake` | `FakeEmailSender` | Tests y desarrollo; no entrega nada. |
+
+Los 4xx/5xx/timeouts del proveedor se convierten en `EmailDeliveryError` para
+conservar los reintentos del outbox (1, 5 y 15 min). La API key nunca se
+registra y el destinatario se enmascara. Activación en Railway: definir las
+`EMAIL_*` en el servicio API (y en el consumidor si `OUTBOX_DISPATCH_MODE=broker`),
+verificar el remitente/dominio en el proveedor y **redesplegar**; comprobar con
+`GET /health` (`emailMode: "api"`) y `python scripts/verify_email.py --to ...`.
+Detalle operativo en `docs/entorno.md` §"Correo de confirmación".
 
 ## Pruebas
 
