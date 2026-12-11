@@ -381,7 +381,7 @@ class InterpretAndRespondUseCase:
                         elif isinstance(event, Completed) and event.usage is not None:
                             turn.input_tokens += event.usage.prompt_tokens
                             turn.output_tokens += event.usage.completion_tokens
-                    turn.text_parts.extend(iteration_text)
+                    turn.add_text(iteration_text)
 
                     if not calls:
                         if not "".join(turn.text_parts).strip():
@@ -409,7 +409,8 @@ class InterpretAndRespondUseCase:
                         )
                         for tool_block in result.blocks:
                             block = dict(tool_block)
-                            turn.add_block(block)
+                            if not turn.add_block(block):
+                                continue  # same product already on screen this turn
                             if block.get("tipo") != "CARRITO":
                                 yield BlockEvent(block)  # carts stream once, after the last tool ran
                     if turn.validation_failures > MAX_VALIDATION_FAILURES:
@@ -624,6 +625,23 @@ class InterpretAndRespondUseCase:
         return _Persisted(message, latency_ms)
 
 
+_PRODUCT_BLOCKS = frozenset({"DETALLE_PRODUCTO", "CARRUSEL_PRODUCTOS"})
+
+
+def _product_key(block: dict[str, Any]) -> frozenset[str] | None:
+    """Identity of the products a block shows, or None when it carries no product ids."""
+    datos = block.get("datos")
+    if not isinstance(datos, dict):
+        return None
+    if block.get("tipo") == "DETALLE_PRODUCTO":
+        items = [datos.get("producto")]
+    else:
+        listed = datos.get("productos")
+        items = listed if isinstance(listed, list) else []
+    ids = {str(i["product_id"]) for i in items if isinstance(i, dict) and i.get("product_id")}
+    return frozenset(ids) if ids else None
+
+
 class _Turn:
     """Mutable bookkeeping of one assistant turn."""
 
@@ -638,11 +656,31 @@ class _Turn:
         self.authorized_amounts: set[Decimal] = set()
         self.authorized_percentages: set[Decimal] = set()
 
-    def add_block(self, block: dict[str, Any]) -> None:
-        """Keep one CARRITO block per turn: the latest tool result replaces earlier snapshots."""
-        if block.get("tipo") == "CARRITO":
+    def add_text(self, parts: list[str]) -> None:
+        """Append one iteration's text; a space keeps sentences of different iterations apart."""
+        if not parts or not "".join(parts).strip():
+            return
+        if self.text_parts and self.text_parts[-1] and not self.text_parts[-1][-1:].isspace():
+            self.text_parts.append(" ")
+        self.text_parts.extend(parts)
+
+    def add_block(self, block: dict[str, Any]) -> bool:
+        """Add a block unless it repeats one already in the turn; returns whether it was added.
+
+        One CARRITO per turn (the latest snapshot replaces earlier ones), one DETALLE_PRODUCTO per
+        product_id and one CARRUSEL_PRODUCTOS per product id set.
+        """
+        kind = block.get("tipo")
+        if kind == "CARRITO":
             self.blocks[:] = [b for b in self.blocks if b.get("tipo") != "CARRITO"]
+        elif kind in _PRODUCT_BLOCKS:
+            key = _product_key(block)
+            if key is not None and any(
+                b.get("tipo") == kind and _product_key(b) == key for b in self.blocks
+            ):
+                return False
         self.blocks.append(block)
+        return True
 
     def authorize_commercial_values(self, payload: Any) -> None:
         """Collect only allowlisted numeric evidence from successful tool data."""

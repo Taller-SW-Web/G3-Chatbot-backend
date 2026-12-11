@@ -229,3 +229,43 @@ async def test_handler_exceptions_propagate_to_the_agent_loop():
     handler = AsyncMock(side_effect=RuntimeError("boom"))
     with pytest.raises(RuntimeError):
         await adapter_with(ver_carrito=handler).execute("ver_carrito", {}, ANA)
+
+
+def _detail_handler(summary, *, extra_blocks=()):
+    async def handler(args, context):
+        return RegistryResult("OK", {
+            "texto": "Adidas Duramo: S/ 179.90",
+            "bloques": [{"tipo": "DETALLE_PRODUCTO", "datos": {"producto": summary}}, *extra_blocks],
+        })
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_detail_block_exposes_name_and_description_without_prices_to_the_model():
+    summary = {
+        "product_id": "prod-075", "name": " Adidas Duramo ",
+        "short_description": "Calzado deportivo para entrenamiento diario",
+        "price_text": "S/ 179.90", "price": 179.9, "availability": "DISPONIBLE",
+    }
+    adapter = adapter_with(ver_detalle_producto=_detail_handler(summary))
+    result = await adapter.execute("ver_detalle_producto", {"nombre": "Adidas Duramo"}, ANA)
+    assert result.data["producto"] == {
+        "nombre": "Adidas Duramo", "descripcion": "Calzado deportivo para entrenamiento diario",
+    }
+    assert "bloques" not in result.data and result.blocks[0]["tipo"] == "DETALLE_PRODUCTO"
+    assert "179" not in str(result.data["producto"])
+
+
+@pytest.mark.asyncio
+async def test_product_facts_are_absent_without_a_detail_block_or_usable_strings():
+    async def carousel(args, context):
+        return RegistryResult("OK", {"texto": "ok", "bloques": [
+            {"tipo": "CARRUSEL_PRODUCTOS", "datos": {"productos": [{"name": "Nike", "short_description": "x"}]}},
+        ]})
+
+    no_detail = await adapter_with(ver_detalle_producto=carousel).execute("ver_detalle_producto", {"nombre": "Adidas Duramo"}, ANA)
+    assert "producto" not in no_detail.data
+    odd = await adapter_with(
+        ver_detalle_producto=_detail_handler({"name": 5, "short_description": "  "})
+    ).execute("ver_detalle_producto", {"nombre": "Adidas Duramo"}, ANA)
+    assert "producto" not in odd.data

@@ -45,6 +45,7 @@ from tests.evals.harness import (
     assert_no_amounts,
     assert_no_invented_amounts,
     block_types,
+    blocks,
     final_text,
     run_reference_turn,
 )
@@ -182,6 +183,44 @@ async def test_recommendation_reference_conversation(eval_case: EvalCase):
             )
 
     assert_no_invented_amounts(eval_case, world, final_text(events))
+
+
+@pytest.mark.asyncio
+async def test_usage_question_uses_product_description_with_one_card(eval_case: EvalCase):
+    """detalle-uso · Pregunta de uso: responde con la descripción del producto y muestra una sola tarjeta."""
+    world = _real_world()
+
+    first = await run_reference_turn(eval_case, world, "Dame el detalle de las Nike Revolution 7")
+    eval_case.check(
+        "el primer turno mostró el detalle del producto",
+        "DETALLE_PRODUCTO" in block_types(first),
+        detail=block_types(first),
+    )
+
+    events = await run_reference_turn(eval_case, world, "¿Para qué me servirían estas zapatillas?")
+    text = final_text(events)
+
+    detail_ids = [
+        str(block.get("datos", {}).get("producto", {}).get("product_id"))
+        for block in blocks(events)
+        if block.get("tipo") == "DETALLE_PRODUCTO"
+    ]
+    eval_case.check(
+        "a lo sumo un DETALLE_PRODUCTO por producto en el turno",
+        len(detail_ids) == len(set(detail_ids)),
+        detail=detail_ids,
+    )
+    eval_case.check(
+        "la respuesta usa la descripción del producto",
+        any(word in text.casefold() for word in ("running", "correr", "amortigua")),
+        detail=text,
+    )
+    eval_case.check(
+        "no dice que le falta información",
+        not re.search(r"no (tengo|cuento con|dispongo de)[^.]{0,40}(informaci|dato|detalle)", text.casefold()),
+        detail=text,
+    )
+    assert_no_invented_amounts(eval_case, world, text)
 
 
 @pytest.mark.asyncio

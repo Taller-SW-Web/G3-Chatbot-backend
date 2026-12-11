@@ -561,6 +561,67 @@ async def test_each_block_of_a_tool_result_is_streamed_and_stored_in_order():
     assert messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"] == [first, second]
 
 
+def _detail(product_id):
+    return {"tipo": "DETALLE_PRODUCTO", "datos": {"producto": {"product_id": product_id, "name": product_id}}}
+
+
+def _carousel(*product_ids):
+    return {"tipo": "CARRUSEL_PRODUCTOS", "datos": {"productos": [{"product_id": p} for p in product_ids]}}
+
+
+async def _run_with_tool_blocks(*blocks_per_call):
+    results = iter(ToolResult("OK", {}, blocks=tuple(b)) for b in blocks_per_call)
+    tools = FakeToolExecutor({"ver_detalle_producto": lambda _args: next(results)})
+    turns = [tool_turn(f"c{i}", "ver_detalle_producto", {}) for i in range(len(blocks_per_call))]
+    uc, conv, messages, *_ = build([*turns, reply("listo")], tools=tools)
+    events = await run(uc, conv)
+    stored = messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"]
+    return [e.block for e in events if isinstance(e, BlockEvent)], stored
+
+
+@pytest.mark.asyncio
+async def test_duplicate_product_detail_is_emitted_and_stored_once():
+    emitted, stored = await _run_with_tool_blocks([_detail("prod-1")], [_detail("prod-1")])
+    assert emitted == [_detail("prod-1")] and stored == [_detail("prod-1")]
+
+
+@pytest.mark.asyncio
+async def test_different_product_details_are_both_kept():
+    emitted, stored = await _run_with_tool_blocks([_detail("prod-1")], [_detail("prod-2")])
+    assert emitted == stored == [_detail("prod-1"), _detail("prod-2")]
+
+
+@pytest.mark.asyncio
+async def test_carousel_with_the_same_product_set_is_emitted_once_but_other_sets_are_kept():
+    emitted, stored = await _run_with_tool_blocks(
+        [_carousel("a", "b")], [_carousel("b", "a")], [_carousel("a", "c")]
+    )
+    assert emitted == stored == [_carousel("a", "b"), _carousel("a", "c")]
+
+
+@pytest.mark.asyncio
+async def test_detail_and_carousel_of_the_same_product_do_not_collide():
+    emitted, _ = await _run_with_tool_blocks([_carousel("a")], [_detail("a")])
+    assert [b["tipo"] for b in emitted] == ["CARRUSEL_PRODUCTOS", "DETALLE_PRODUCTO"]
+
+
+@pytest.mark.asyncio
+async def test_cart_block_still_streams_once_with_the_latest_snapshot():
+    first, last = {"tipo": "CARRITO", "datos": {"n": 1}}, {"tipo": "CARRITO", "datos": {"n": 2}}
+    emitted, stored = await _run_with_tool_blocks([first], [last])
+    assert emitted == stored == [last]
+
+
+@pytest.mark.asyncio
+async def test_text_of_different_iterations_is_separated():
+    tools = FakeToolExecutor({"buscar_productos": ToolResult("OK", {})})
+    first = [TextDelta("Voy a buscar."), *tool_turn("c1", "buscar_productos", {})]
+    uc, conv, messages, *_ = build([first, reply("Encontré dos.")], tools=tools)
+    events = await run(uc, conv)
+    assert events[-1].message.text == "Voy a buscar. Encontré dos."
+    assert [e.text for e in events if isinstance(e, TokenEvent)] == ["Voy a buscar. Encontré dos."]
+
+
 @pytest.mark.asyncio
 async def test_degraded_reply_keeps_blocks_of_executed_tools_before_the_quick_actions():
     block = {"type": "CARRUSEL_PRODUCTOS", "items": []}
