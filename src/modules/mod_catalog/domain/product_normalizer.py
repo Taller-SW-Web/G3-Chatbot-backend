@@ -16,14 +16,15 @@ MAX_CHIPS = 6
 SPANISH_STOPWORDS = frozenset({"de", "para", "con", "el", "la", "en", "y"})
 
 # Peruvian Spanish aliases to canonical catalog names, in preference order.
-# G6 seeded taxonomy uses Calzado (Fútbol, Running), Ropa and Equipamiento y
-# Accesorios; the simplified PRODUCTS_MODE=fake catalog uses Zapatillas, Polos
-# and Mochilas y morrales. The first name present in the current catalog wins,
+# G6 seeds footwear under the leaf categories Running and Fútbol; Calzado is a
+# parent and Productos does not expand it, so filtering by it returns nothing.
+# The simplified PRODUCTS_MODE=fake catalog uses Zapatillas, Polos and
+# Mochilas y morrales. The first name present in the current catalog wins,
 # so the same dictionary works against both without inventing categories.
 DEFAULT_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "zapas": ("Calzado", "Zapatillas"),
-    "zapatilla": ("Calzado", "Zapatillas"),
-    "zapatillas": ("Calzado", "Zapatillas"),
+    "zapas": ("Running", "Zapatillas"),
+    "zapatilla": ("Running", "Zapatillas"),
+    "zapatillas": ("Running", "Zapatillas"),
     "chimpun": ("Fútbol", "Zapatillas"),
     "chimpunes": ("Fútbol", "Zapatillas"),
     "tabas": ("Fútbol", "Zapatillas"),
