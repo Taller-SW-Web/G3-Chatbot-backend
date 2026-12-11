@@ -157,3 +157,5 @@ def test_add_without_variant_returns_409_problem():
     assert body["code"] == "VARIANTE_REQUERIDA"
     assert set(body["faltantes"]) == {"talla", "color"}
     assert body["product_id"] == "prod-001"
+    assert body["name"] == "Nike Revolution 7"
+    assert body["image"].startswith("https://")
