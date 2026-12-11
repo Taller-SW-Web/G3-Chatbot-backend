@@ -194,6 +194,65 @@ def test_generic_footwear_alias_still_resolves_running():
     assert filters.q is None
 
 
+@pytest.mark.parametrize(
+    ("query", "expected_q", "expected_category"),
+    [
+        ("ver todas las zapatillas", None, "cat-running"),
+        ("algo para correr 10K", None, "cat-running"),
+        ("quiero algo para correr", None, "cat-running"),
+        ("necesito unas zapatillas por favor", None, "cat-running"),
+        ("muéstrame todas las zapatillas puma", "puma", "cat-running"),
+        ("busco zapatillas adidas", "adidas", "cat-running"),
+        ("tienes zapatillas más baratas?", "mas baratas?", "cat-running"),
+        ("necesito unos chimpunes", None, "cat-futbol"),
+    ],
+)
+def test_conversational_fillers_never_reach_the_literal_query(
+    query, expected_q, expected_category
+):
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(q=query)
+
+    assert filters.category_id == expected_category
+    assert filters.q == expected_q
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "zapatillas adidas duramo sl",
+        "zapatillas nike air zoom",
+        "zapatillas puma velocity nitro 3",
+    ],
+)
+def test_cleanup_keeps_brand_and_model_tokens(query):
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(q=query)
+
+    assert filters.q == query.split(" ", 1)[1]
+
+
+def test_distance_fillers_are_dropped_without_a_matched_category():
+    # The fake taxonomy has no Running leaf, so the alias survives; the race
+    # distance still cannot match product text and must not empty the search.
+    filters = ProductNormalizer(categories=FAKE_CATEGORIES).normalize_filters(
+        q="algo para correr 10K"
+    )
+
+    assert filters.category_id is None
+    assert filters.q == "running"
+
+
+@pytest.mark.parametrize(
+    "alias", ["muéstrame", "MUÉSTRAME", "muestrame"]
+)
+def test_accented_filler_is_case_and_accent_insensitive(alias):
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(
+        q=f"{alias} zapatillas"
+    )
+
+    assert filters.q is None
+    assert filters.category_id == "cat-running"
+
+
 def test_synonyms_never_invent_a_category_absent_from_the_catalog():
     normalizer = ProductNormalizer(
         categories=[{"category_id": "cat-polos", "name": "Polos"}]

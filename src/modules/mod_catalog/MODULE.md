@@ -63,6 +63,15 @@ El degradado no inventa datos: si falla el detalle de un producto, la página
 sigue con el resto (`partial`); si falla todo el catálogo, responde `503` para
 que el cliente reintente en lugar de leer "no encontrado".
 
+## Normalización de búsqueda
+
+`q` se pliega (mayúsculas y tildes) y descarta conectores y muletillas
+conversacionales (`ver`, `todas`, `muéstrame`, `algo`, `quiero`, `busco`,
+`necesito`, `tienes`, `por favor` y distancias como `10K`) antes de consultar
+Productos; las marcas, modelos y colores se conservan. Una categoría nombrada
+en el texto se envía como filtro estructurado y no como parte de `q`
+("ver todas las zapatillas" consulta la categoría con `q` vacío).
+
 ## Orden de resultados (SPEC-06)
 
 `GET /catalogo/productos` acepta `orden`: `relevancia` (default), `precio_asc`,
@@ -109,12 +118,13 @@ aditivas (el bloque sigue siendo `dict[str, Any]`; `docs/openapi.json` no cambia
 `variants[]` conserva la forma del resumen (`sku`, `talla`, `color`): el
 selector no consume la imagen por variante, así que no se publica.
 
-Alternativas cercanas: si una búsqueda con categoría y marca, talla o color no
-tiene coincidencias, se repite una sola vez conservando categoría, precio,
-ofertas y orden, sin marca, talla, color, uso ni texto libre. Si encuentra
-productos, responde "No encontré coincidencias exactas; te muestro opciones
-cercanas." con `CARRUSEL_PRODUCTOS` `variant: "alternativas"` (`siguiente:
-null`) y conserva las acciones de relajación de los filtros originales.
+Alternativas cercanas: si una búsqueda con categoría y algún criterio de
+acercamiento (marca, talla, color, texto libre `q` o `uso`) no tiene
+coincidencias, se repite una sola vez conservando categoría, precio, ofertas y
+orden, sin marca, talla, color, uso ni texto libre. Si encuentra productos,
+responde "No encontré coincidencias exactas; te muestro opciones cercanas."
+con `CARRUSEL_PRODUCTOS` `variant: "alternativas"` (`siguiente: null`) y
+conserva las acciones de relajación de los filtros originales.
 
 ## Pruebas
 

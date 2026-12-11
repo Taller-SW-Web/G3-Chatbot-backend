@@ -15,6 +15,23 @@ MAX_CHIPS = 6
 # Productos matches literal substrings, so sending them empties the result set.
 SPANISH_STOPWORDS = frozenset({"de", "para", "con", "el", "la", "en", "y"})
 
+# Conversational words the LLM copies from the customer message ("ver todas
+# las zapatillas", "muéstrame las puma"). They name no product, brand or
+# model, and Productos matches literal substrings, so keeping them empties a
+# category search that would otherwise find stock. The set is closed on
+# purpose: product, brand and model tokens are never dropped.
+QUERY_FILLERS = frozenset({
+    "ver", "todas", "todos", "las", "los", "un", "una", "unos", "unas",
+    "muestrame", "muéstrame", "algo", "quiero", "busco", "necesito", "tienes",
+})
+# Politeness is removed as a phrase, before tokenizing.
+QUERY_FILLER_PHRASES = ("por favor",)
+# Distance and race words are attributes of the use, not product text: G6 has
+# no filter for them, so as `q` they can only empty a category search
+# ("algo para correr 10K" used to send q="algo 10k"). They fold to the
+# unaccented forms below.
+DISTANCE_FILLERS = frozenset({"5k", "10k", "21k", "42k", "maraton", "maratón"})
+
 # Peruvian Spanish aliases to canonical catalog names, in preference order.
 # G6 seeds footwear under the leaf categories Running and Fútbol; Calzado is a
 # parent and Productos does not expand it, so filtering by it returns nothing.
@@ -185,20 +202,25 @@ class ProductNormalizer:
         )
 
     def _normalize_query(self, q: str | None) -> tuple[str | None, str | None]:
-        """Fold, collapse whitespace, drop connectors and translate search aliases.
+        """Fold, collapse whitespace, drop fillers/connectors and translate search aliases.
 
         Multi-word aliases and category names are tested before individual
         tokens, so "zapatillas de fulbito" resolves as football footwear rather
         than as generic shoes. The first token(s) that name a known category
         (directly or through a synonym) become `category_id`; the remaining
-        tokens stay as the literal `q` sent to Productos.
+        tokens stay as the literal `q` sent to Productos. Conversational
+        fillers and distance words never reach Productos; brands, models and
+        colors are preserved.
         """
         if not q:
             return None, None
+        text = _fold(q)
+        for phrase in QUERY_FILLER_PHRASES:
+            text = text.replace(phrase, " ")
         tokens = [
             SEARCH_ALIASES.get(token, token)
-            for token in _fold(q).split()
-            if token not in SPANISH_STOPWORDS
+            for token in text.split()
+            if token not in SPANISH_STOPWORDS and token not in QUERY_FILLERS
         ]
         category_id = None
         remaining: list[str] = []
@@ -223,6 +245,7 @@ class ProductNormalizer:
                     continue
             remaining.append(tokens[index])
             index += 1
+        remaining = [token for token in remaining if token not in DISTANCE_FILLERS]
         return " ".join(remaining) or None, category_id
 
     def _match(self, text: str, options: list[dict], *, fuzzy: bool = True) -> dict | None:

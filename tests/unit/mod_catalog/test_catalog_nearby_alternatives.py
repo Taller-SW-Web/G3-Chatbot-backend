@@ -3,6 +3,7 @@ import pytest
 
 from src.modules.mod_catalog.application.tools import SearchArguments
 from tests.unit.mod_catalog.test_catalog_use_case import (
+    LiteralCatalog,
     RecordingCatalog,
     customer_context,
     make_catalog,
@@ -112,6 +113,54 @@ async def test_no_retry_when_only_category_and_price_filters():
     assert "No encontré productos" in result["texto"]
     assert "CARRUSEL_PRODUCTOS" not in kinds(result)
     assert len(port.search_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_text_only_narrowing_shows_alternatives_instead_of_no_results():
+    """Issue #332: category + leftover text (an image search) also retries once."""
+    port = LiteralCatalog()
+    catalog = owned_catalog(make_catalog(catalog=port))
+
+    result = await catalog.search(
+        SearchArguments(q="zapatillas orbital", precioMax=600, orden="precio_asc"),
+        customer_context(),
+    )
+
+    # Not an exact match: the alternatives text and the variant say so.
+    assert result["texto"].startswith(ALTERNATIVES_TEXT)
+    assert "No encontré productos" not in result["texto"]
+    assert kinds(result) == ["CARRUSEL_PRODUCTOS", "ACCIONES_RAPIDAS"]
+    datos = carousel(result)["datos"]
+    assert datos["variant"] == "alternativas"
+    assert datos["productos"]
+    assert datos["siguiente"] is None
+    assert datos["total"] == result["total"] > 0
+    # The retry keeps category, price and order; drops q and brand/size/color.
+    assert len(port.search_calls) == 2
+    first, retry = port.search_calls
+    assert first["q"] == "orbital"
+    assert first["category_id"] == "cat-zapatillas"
+    assert retry["q"] is None
+    assert retry["category_id"] == "cat-zapatillas"
+    assert retry["brand_id"] is None
+    assert retry["max_price"] == 600
+    # Chips still come from the ORIGINAL filters (the text query included).
+    chips = result["bloques"][1]["datos"]["acciones"]
+    assert any(chip["etiqueta"] == "Quitar la búsqueda por texto" for chip in chips)
+
+
+@pytest.mark.asyncio
+async def test_text_only_retry_also_empty_keeps_classic_no_results():
+    port = LiteralCatalog()
+    catalog = owned_catalog(make_catalog(catalog=port))
+
+    result = await catalog.search(
+        SearchArguments(q="zapatillas orbital", precioMax=1), customer_context(),
+    )
+
+    assert result["texto"].startswith("No encontré productos con esos filtros")
+    assert "CARRUSEL_PRODUCTOS" not in kinds(result)
+    assert len(port.search_calls) == 2  # exactly one retry, no recursion
 
 
 @pytest.mark.asyncio
