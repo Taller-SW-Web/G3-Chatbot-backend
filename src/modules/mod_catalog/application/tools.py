@@ -289,6 +289,7 @@ _TOOLS = (
     ("agregar_al_carrito", (
         "Agregar un producto al carrito. Identifícalo con `productoRef` (carrusel), `product_id`, `sku` o `nombre` "
         "(úsalo cuando el cliente nombra el producto; no adivines `productoRef` ni `sku`). "
+        "Con `nombre`, envía también `talla` y `color` si el cliente los dio. "
         "Si faltan talla o color, el servidor los pide al cliente."
     ), AddArguments),
     ("ver_carrito", "Ver el carrito con precios y totales recalculados.", EmptyArguments),
