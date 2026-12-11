@@ -34,10 +34,10 @@ def make_caller(customer=True):
     )
 
 
-def make_cart_use_case(statuses=None, uow=None):
+def make_cart_use_case(statuses=None, uow=None, details=None):
     context = FakeConversationContext()
     cart_uc = ManageCartUseCase(
-        FakeCarts(), FakeItems(), FakeCatalogPort(),
+        FakeCarts(), FakeItems(), FakeCatalogPort(details=details),
         FakeInventoryPort(statuses or {}, default="DISPONIBLE"), context,
         uow or FakeUow(),
     )
@@ -191,8 +191,16 @@ async def test_add_requires_variant_when_attributes_are_missing():
     assert result["requiere_variante"] is True
     assert result["product_id"] == "prod-001"
     assert set(result["faltantes"]) == {"talla", "color"}
+    assert result["texto"] == "Nike Revolution 7: ¿en qué talla y color lo buscas?"
     assert result["bloques"][0]["tipo"] == "SELECTOR_VARIANTE"
-    assert result["bloques"][0]["datos"]["seleccion"] == {}
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-001"
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["image"] == (
+        "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800&q=80"
+    )
+    assert set(datos["faltantes"]) == {"talla", "color"}
+    assert datos["seleccion"] == {}
 
 
 @pytest.mark.asyncio
@@ -203,9 +211,76 @@ async def test_add_selector_keeps_known_size():
     result = await cart_uc.add(
         make_caller(), CONVERSATION_ID, product_id="prod-001", size="42",
         quantity=1)
+    assert result["texto"] == "Nike Revolution 7: ¿en qué color lo buscas?"
     assert result["faltantes"] == ["color"]
     assert result["seleccion"] == {"talla": "42"}
-    assert result["bloques"][0]["datos"]["seleccion"] == {"talla": "42"}
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-001"
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["image"] == (
+        "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800&q=80"
+    )
+    assert datos["faltantes"] == ["color"]
+    assert datos["seleccion"] == {"talla": "42"}
+
+
+@pytest.mark.parametrize("images_payload", [{"images": []}, {"images": None}, {}])
+@pytest.mark.asyncio
+async def test_add_variant_selector_uses_none_when_image_is_missing(images_payload):
+    """Missing product images set `image: None` while keeping product name."""
+    cart_uc, conversations = make_cart_use_case(
+        {"ADI-MED-37-NEG": "DISPONIBLE"},
+        details={
+            "prod-socks": {
+                "product_id": "prod-socks",
+                "name": "Medias adidas RUNxCUSHIONED",
+                "tiene_variantes": True,
+                "variants": [
+                    {"sku": "ADI-MED-37-NEG", "talla": "37-39", "color": "negro"},
+                ],
+                **images_payload,
+            },
+        },
+    )
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-socks", quantity=1)
+    assert result["requiere_variante"] is True
+    assert result["texto"] == (
+        "Medias adidas RUNxCUSHIONED: ¿en qué talla y color lo buscas?"
+    )
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-socks"
+    assert datos["name"] == "Medias adidas RUNxCUSHIONED"
+    assert datos["image"] is None
+    assert set(datos["faltantes"]) == {"talla", "color"}
+    assert datos["seleccion"] == {}
+
+
+@pytest.mark.asyncio
+async def test_add_variant_selector_without_name_keeps_prompt_without_colon():
+    cart_uc, conversations = make_cart_use_case(
+        {"SKU-1": "DISPONIBLE"},
+        details={
+            "prod-noname": {
+                "product_id": "prod-noname",
+                "name": None,
+                "images": ["https://example.com/p.jpg"],
+                "tiene_variantes": True,
+                "variants": [
+                    {"sku": "SKU-1", "talla": "M", "color": "azul"},
+                ],
+            },
+        },
+    )
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-noname", quantity=1)
+    assert result["texto"] == "¿En qué talla y color lo buscas?"
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-noname"
+    assert datos["name"] is None
+    assert datos["image"] == "https://example.com/p.jpg"
 
 
 @pytest.mark.asyncio
@@ -234,7 +309,13 @@ async def test_add_by_name_without_attributes_asks_for_variant():
     assert result["requiere_variante"] is True
     assert result["product_id"] == "prod-001"
     assert set(result["faltantes"]) == {"talla", "color"}
+    assert result["texto"] == "Nike Revolution 7: ¿en qué talla y color lo buscas?"
     assert result["bloques"][0]["tipo"] == "SELECTOR_VARIANTE"
+    datos = result["bloques"][0]["datos"]
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["image"] == (
+        "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800&q=80"
+    )
 
 
 @pytest.mark.asyncio
