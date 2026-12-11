@@ -20,6 +20,11 @@ reciben una sola pregunta aclaratoria y acciones rápidas de categoría, sin
 llamar al LLM ni ejecutar herramientas (RN-CNV-05). Si el mensaje incluye un
 criterio concreto o trae imágenes adjuntas, sigue el flujo normal.
 
+Cuando el cliente elige un producto concreto para llevárselo, el asistente
+llama a `agregar_al_carrito` con los atributos indicados en vez de buscar otra
+vez. Si el carrito necesita un atributo para distinguir la variante, devuelve
+el selector y el asistente pregunta solo por ese atributo (RN-CAT-16).
+
 ## Superficie pública
 
 | Tipo | Archivo | Qué expone |
