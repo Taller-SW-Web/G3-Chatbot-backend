@@ -376,13 +376,7 @@ class ManageCartUseCase:
         sku_value, detail, variant = resolved
         if sku_value is None:
             if isinstance(variant, dict) and variant.get("faltantes"):
-                raise CartError(
-                    "VARIANTE_REQUERIDA",
-                    f"¿En qué {' y '.join(variant['faltantes'])} lo buscas?",
-                    {"product_id": detail.get("product_id"),
-                     "faltantes": variant["faltantes"],
-                     "seleccion": variant.get("seleccion", {})},
-                )
+                raise self._variant_required_error(detail, variant)
             raise CartError(
                 "PRODUCTO_NO_DISPONIBLE", "could not resolve a sellable SKU"
             )
@@ -418,7 +412,7 @@ class ManageCartUseCase:
                 sku=sku_value,
                 name=str(detail.get("name") or sku_value),
                 variant_description=self._variant_label(variant),
-                image_url=(detail.get("images") or [None])[0],
+                image_url=self._main_image(detail),
                 quantity=quantity,
                 unit_price_ref=float(price),
             )
@@ -588,16 +582,7 @@ class ManageCartUseCase:
             if conversation_id is not None:
                 await self._touch(conversation_id)
         lines_out = [
-            {
-                "item_id": str(row.id),
-                "sku": row.sku,
-                "nombre": row.name,
-                "variante": row.variant_description,
-                "cantidad": row.quantity,
-                "precio": float(priced[i].unit_price) if priced[i].available else None,
-                "disponible": priced[i].available,
-                "imagen": row.image_url,
-            }
+            self._line_view(row, priced[i], price_rows, promotions_ok=promotions_ok)
             for i, row in enumerate(rows)
         ]
         unavailable = [line for i, line in enumerate(lines_out) if not priced[i].available]
@@ -697,6 +682,51 @@ class ManageCartUseCase:
 
     async def _line_count(self, cart) -> int:
         return len(await self._items.listar_por_cart(cart.id))
+
+    @staticmethod
+    def _line_view(
+        row, priced: PricedLine, price_rows: dict, *, promotions_ok: bool
+    ) -> dict:
+        """Serialize a cart line with the regular price the totals use and G6's projection.
+
+        `precio_regular` repeats the regular price that feeds the subtotal, so
+        `subtotal == sum(precio_regular * cantidad)`. `precio_final` is
+        `price_projection`: the valid offer when the promotion evaluation
+        answered, the regular price otherwise. With `promociones_ok: false` the
+        cart cannot apply the offer, so the final price falls back to the
+        regular one and the offer extras stay null. Unavailable lines and lines
+        without a G6 price row expose all four keys as null.
+        """
+        price_row = price_rows.get(row.sku)
+        projection = (
+            price_projection(price_row)
+            if priced.available and price_row is not None
+            else None
+        )
+        if projection is None:
+            regular = final = savings = until = None
+        else:
+            regular = float(priced.unit_price)
+            if promotions_ok and projection["price"] is not None:
+                final = float(projection["price"])
+                savings = projection["savings_pct"]
+                until = projection["offer_valid_until"]
+            else:
+                final, savings, until = regular, None, None
+        return {
+            "item_id": str(row.id),
+            "sku": row.sku,
+            "nombre": row.name,
+            "variante": row.variant_description,
+            "cantidad": row.quantity,
+            "precio": float(priced.unit_price) if priced.available else None,
+            "precio_regular": regular,
+            "precio_final": final,
+            "ahorro_pct": savings,
+            "oferta_hasta": until,
+            "disponible": priced.available,
+            "imagen": row.image_url,
+        }
 
     async def _resolve_line(self, cart, item_id, item_ref, name):
         rows = await self._items.listar_por_cart(cart.id)
@@ -953,6 +983,40 @@ class ManageCartUseCase:
                 "cart conversation touch failed correlation_id=%s",
                 correlation_id_var.get(),
             )
+
+    @staticmethod
+    def _main_image(detail: dict[str, Any]) -> str | None:
+        images = detail.get("images")
+        if not images or isinstance(images, (str, bytes)):
+            return None
+        first = next(iter(images), None)
+        return first.strip() or None if isinstance(first, str) else None
+
+    @classmethod
+    def _variant_required_error(
+        cls, detail: dict[str, Any], variant: dict[str, Any]
+    ) -> CartError:
+        """Build the VARIANTE_REQUERIDA error with product identity for the selector."""
+        raw_name = detail.get("name")
+        product_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        faltantes = variant["faltantes"]
+        missing = " y ".join(faltantes)
+        prompt = (
+            f"{product_name}: ¿en qué {missing} lo buscas?"
+            if product_name
+            else f"¿En qué {missing} lo buscas?"
+        )
+        return CartError(
+            "VARIANTE_REQUERIDA",
+            prompt,
+            {
+                "product_id": detail.get("product_id"),
+                "name": product_name or None,
+                "image": cls._main_image(detail),
+                "faltantes": faltantes,
+                "seleccion": variant.get("seleccion", {}),
+            },
+        )
 
     @staticmethod
     def _variant_label(variant: dict | None) -> str | None:

@@ -25,6 +25,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from urllib.parse import quote
 
 from src.modules.mod_orders.application.order_confirmation import (
     build_confirmation_context,
@@ -230,7 +231,7 @@ class NotificationService:
         if source is None:
             raise NotificationError("RECURSO_NO_ENCONTRADO", f"order {order_id} snapshot not found")
         context = build_confirmation_context(
-            source, order_link=f"{self._frontend_base_url}/pedidos/{order_id}"
+            source, order_link=f"{self._frontend_base_url}/pedido?pedidoId={quote(order_id)}"
         )
         rendered = self._templates.render_order_confirmation(context)
         return EmailMessage(to=recipient, subject=rendered.subject, html=rendered.html, text=rendered.text)

@@ -2,6 +2,7 @@
 import asyncio
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -19,6 +20,7 @@ from src.modules.mod_chat.application.interpret_and_respond_use_case import (
     MAX_ITERATIONS,
     InterpretAndRespondUseCase,
     InvalidMessageError,
+    _Turn,
     derive_title,
 )
 from src.modules.mod_chat.ports.chatbot_service_port import ConversationNotFoundError
@@ -118,7 +120,8 @@ class FakeUow:
         self.rollbacks += 1
 
 
-def build(turns, *, tools=None, history=(), conversation=None, sanitize=None, timeout=5.0, attachments=None):
+def build(turns, *, tools=None, history=(), conversation=None, sanitize=None, timeout=5.0, attachments=None,
+          classifier_timeout=3.0):
     conversation = conversation or FakeConversations()
     messages = FakeMessages(history)
     uow = FakeUow()
@@ -127,7 +130,7 @@ def build(turns, *, tools=None, history=(), conversation=None, sanitize=None, ti
     use_case = InterpretAndRespondUseCase(
         conversation, messages, uow, llm, tools,
         assistant_name="Botleta", llm_timeout_seconds=timeout, sanitize_text=sanitize,
-        attachments=attachments,
+        attachments=attachments, domain_classifier_timeout_seconds=classifier_timeout,
     )
     return use_case, conversation, messages, uow, llm, tools
 
@@ -169,6 +172,49 @@ async def test_plain_reply_is_streamed_and_persisted():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["comprar", "quiero algo"])
+async def test_generic_purchase_asks_one_question_with_category_actions_without_tools(text):
+    search = FakeToolExecutor({"buscar_productos": ToolResult("OK", {"total": 0})})
+    uc, conv, messages, _, llm, tools = build(
+        [tool_turn("c1", "buscar_productos", {}), reply("No encontré resultados.")], tools=search,
+    )
+
+    events = await run(uc, conv, text)
+
+    assert tools.executed == []
+    assert llm.calls == []
+    assert messages.by_role(MessageRole.TOOL) == []
+    assert kinds(events) == [MessageAcceptedEvent, TokenEvent, BlockEvent, FinalEvent]
+    assert events[1].text == events[-1].message.text == "¿Qué tipo de producto buscas?"
+    block = events[2].block
+    assert block["tipo"] == "ACCIONES_RAPIDAS"
+    assert block["acciones"] == [
+        {"id": "BUSCAR_POR_CATEGORIA", "etiqueta": label, "payload": {"categoria": category}}
+        for category, label in [("zapatillas", "Zapatillas"), ("polos", "Polos"), ("chimpunes", "Chimpunes")]
+    ]
+    assert block["datos"]["acciones"] == block["acciones"]
+    assert messages.by_role(MessageRole.ASSISTANT)[0]["blocks"] == {"blocks": [block]}
+    assert events[-1].message.blocks == {"blocks": [block]}
+
+
+@pytest.mark.asyncio
+async def test_purchase_with_category_still_searches():
+    search = FakeToolExecutor({"buscar_productos": ToolResult("OK", {"total": 0})})
+    uc, conv, _, _, llm, tools = build(
+        [tool_turn("c1", "buscar_productos", {"q": "zapatillas"}), reply("No encontré resultados.")],
+        tools=search,
+    )
+
+    events = await run(uc, conv, "comprar zapatillas")
+
+    assert len(llm.calls) == 2
+    assert [(name, args) for name, args, _ in tools.executed] == [
+        ("buscar_productos", {"q": "zapatillas"}),
+    ]
+    assert events[-1].message.text == "No encontré resultados."
+
+
+@pytest.mark.asyncio
 async def test_tool_call_then_final_answer():
     """SPEC-05 Req. 3 · Scenario: Intención clara con parámetros."""
     block = {"type": "CARRUSEL_PRODUCTOS", "items": []}
@@ -204,7 +250,7 @@ async def test_final_output_only_keeps_amounts_authorized_by_successful_tools():
 
     events = await run(uc, conv)
 
-    assert events[-1].message.text == "Total S/ 199.90; envío [importe no verificado]"
+    assert events[-1].message.text == "Total S/ 199.90; envío ese importe"
 
 
 @pytest.mark.asyncio
@@ -224,7 +270,7 @@ async def test_amounts_in_tool_blocks_and_texto_are_authorized_in_the_same_turn(
     events = await run(uc, conv)
 
     assert events[-1].message.text == (
-        "Cuesta S/ 279.90 (antes S/ 329.90), no [importe no verificado]")
+        "Cuesta S/ 279.90 (antes S/ 329.90), no ese importe")
 
 
 @pytest.mark.asyncio
@@ -242,7 +288,7 @@ async def test_cart_block_totals_and_line_products_are_authorized():
     events = await run(uc, conv)
 
     assert events[-1].message.text == (
-        "El total es S/ 559.80: 2 x S/ 279.90 = S/ 559.80, descuento S/ 100.00; envío [importe no verificado]")
+        "El total es S/ 559.80: 2 x S/ 279.90 = S/ 559.80, descuento S/ 100.00; envío ese importe")
 
 
 @pytest.mark.asyncio
@@ -254,7 +300,7 @@ async def test_amounts_from_recent_persisted_blocks_stay_quotable_in_later_turns
 
     events = await run(uc, conv, "¿cuánto cuesta?")
 
-    assert events[-1].message.text == "Sigue en S/ 279.90 y no en [importe no verificado]"
+    assert events[-1].message.text == "Sigue en S/ 279.90 y no en ese importe"
 
 
 @pytest.mark.asyncio
@@ -264,7 +310,7 @@ async def test_never_seen_amount_is_still_replaced_with_history_present():
 
     events = await run(uc, conv)
 
-    assert events[-1].message.text == "Cuesta [importe no verificado]"
+    assert events[-1].message.text == "Cuesta ese importe"
 
 
 @pytest.mark.asyncio
@@ -299,7 +345,7 @@ async def test_failed_tool_result_does_not_authorize_commercial_amounts():
 
     events = await run(uc, conv)
 
-    assert events[-1].message.text == "Total [importe no verificado]"
+    assert events[-1].message.text == "Total ese importe"
 
 
 @pytest.mark.asyncio
@@ -315,6 +361,27 @@ async def test_degraded_mode_runs_only_registered_read_only_keyword_search():
     assert tools.executed[0][0:2] == ("buscar_productos", {"q": "zapatillas"})
     assert any(isinstance(event, DegradedEvent) for event in events)
     assert any(isinstance(event, BlockEvent) and event.block == result_block for event in events)
+
+
+@pytest.mark.asyncio
+async def test_degraded_keyword_search_does_not_repeat_a_product_block_of_the_turn():
+    """The degraded fallback goes through the same per-turn dedupe as the agent loop."""
+    carousel = _carousel("a")
+    tools = FakeToolExecutor({
+        "ver_detalle_producto": ToolResult("OK", {}, blocks=(carousel,)),
+        "buscar_productos": ToolResult("OK", {}, blocks=(carousel,)),
+    })
+    uc, conv, messages, *_ = build(
+        [tool_turn("c1", "ver_detalle_producto", {}), LLMUnavailableError("offline")], tools=tools
+    )
+
+    events = await run(uc, conv, "busco zapatillas")
+
+    assert tools.executed[1][0:2] == ("buscar_productos", {"q": "zapatillas"})
+    product_blocks = [e.block for e in events if isinstance(e, BlockEvent) and e.block["tipo"] == "CARRUSEL_PRODUCTOS"]
+    assert product_blocks == [carousel]
+    stored = messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"]
+    assert [b for b in stored if b["tipo"] == "CARRUSEL_PRODUCTOS"] == [carousel]
 
 
 @pytest.mark.asyncio
@@ -561,6 +628,86 @@ async def test_each_block_of_a_tool_result_is_streamed_and_stored_in_order():
     assert messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"] == [first, second]
 
 
+def _detail(product_id):
+    return {"tipo": "DETALLE_PRODUCTO", "datos": {"producto": {"product_id": product_id, "name": product_id}}}
+
+
+def _carousel(*product_ids):
+    return {"tipo": "CARRUSEL_PRODUCTOS", "datos": {"productos": [{"product_id": p} for p in product_ids]}}
+
+
+async def _run_with_tool_blocks(*blocks_per_call):
+    results = iter(ToolResult("OK", {}, blocks=tuple(b)) for b in blocks_per_call)
+    tools = FakeToolExecutor({"ver_detalle_producto": lambda _args: next(results)})
+    turns = [tool_turn(f"c{i}", "ver_detalle_producto", {}) for i in range(len(blocks_per_call))]
+    uc, conv, messages, *_ = build([*turns, reply("listo")], tools=tools)
+    events = await run(uc, conv)
+    stored = messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"]
+    return [e.block for e in events if isinstance(e, BlockEvent)], stored
+
+
+@pytest.mark.asyncio
+async def test_duplicate_product_detail_is_emitted_and_stored_once():
+    emitted, stored = await _run_with_tool_blocks([_detail("prod-1")], [_detail("prod-1")])
+    assert emitted == [_detail("prod-1")] and stored == [_detail("prod-1")]
+
+
+@pytest.mark.asyncio
+async def test_different_product_details_are_both_kept():
+    emitted, stored = await _run_with_tool_blocks([_detail("prod-1")], [_detail("prod-2")])
+    assert emitted == stored == [_detail("prod-1"), _detail("prod-2")]
+
+
+@pytest.mark.asyncio
+async def test_carousel_with_the_same_product_set_is_emitted_once_but_other_sets_are_kept():
+    emitted, stored = await _run_with_tool_blocks(
+        [_carousel("a", "b")], [_carousel("b", "a")], [_carousel("a", "c")]
+    )
+    assert emitted == stored == [_carousel("a", "b"), _carousel("a", "c")]
+
+
+@pytest.mark.asyncio
+async def test_detail_and_carousel_of_the_same_product_do_not_collide():
+    emitted, _ = await _run_with_tool_blocks([_carousel("a")], [_detail("a")])
+    assert [b["tipo"] for b in emitted] == ["CARRUSEL_PRODUCTOS", "DETALLE_PRODUCTO"]
+
+
+@pytest.mark.asyncio
+async def test_follow_up_turn_shows_the_detail_again_because_dedupe_is_per_turn():
+    """#333 dedupes one answer; a later question about the same product may show its card again."""
+    tools = FakeToolExecutor({"ver_detalle_producto": ToolResult("OK", {}, blocks=(_detail("prod-1"),))})
+    uc, conv, messages, *_ = build([
+        tool_turn("c1", "ver_detalle_producto", {}), reply("Aquí está el detalle."),
+        tool_turn("c2", "ver_detalle_producto", {}), reply("Te lo muestro otra vez."),
+    ], tools=tools)
+
+    first = await run(uc, conv, "detalle de las Duramo")
+    second = await run(uc, conv, "¿para qué me servirían?")
+
+    assert [e.block for e in first if isinstance(e, BlockEvent)] == [_detail("prod-1")]
+    assert [e.block for e in second if isinstance(e, BlockEvent)] == [_detail("prod-1")]
+    assert [row["blocks"]["blocks"] for row in messages.by_role(MessageRole.ASSISTANT)] == [
+        [_detail("prod-1")], [_detail("prod-1")],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cart_block_still_streams_once_with_the_latest_snapshot():
+    first, last = {"tipo": "CARRITO", "datos": {"n": 1}}, {"tipo": "CARRITO", "datos": {"n": 2}}
+    emitted, stored = await _run_with_tool_blocks([first], [last])
+    assert emitted == stored == [last]
+
+
+@pytest.mark.asyncio
+async def test_text_of_different_iterations_is_separated():
+    tools = FakeToolExecutor({"buscar_productos": ToolResult("OK", {})})
+    first = [TextDelta("Voy a buscar."), *tool_turn("c1", "buscar_productos", {})]
+    uc, conv, messages, *_ = build([first, reply("Encontré dos.")], tools=tools)
+    events = await run(uc, conv)
+    assert events[-1].message.text == "Voy a buscar. Encontré dos."
+    assert [e.text for e in events if isinstance(e, TokenEvent)] == ["Voy a buscar. Encontré dos."]
+
+
 @pytest.mark.asyncio
 async def test_degraded_reply_keeps_blocks_of_executed_tools_before_the_quick_actions():
     block = {"type": "CARRUSEL_PRODUCTOS", "items": []}
@@ -693,3 +840,148 @@ async def test_image_only_without_vision_degrades_but_text_still_works():
     assert any(isinstance(event, DegradedEvent) and event.reason == "image_unavailable" for event in events)
     final = next(event for event in events if isinstance(event, FinalEvent))
     assert "No pude analizar la imagen" in final.message.text
+
+
+def _search_world(reply_text, arguments, *, code="OK"):
+    tools = FakeToolExecutor({"buscar_productos": ToolResult(code, {"total": 0})})
+    return build(
+        [tool_turn("c1", "buscar_productos", arguments), reply(reply_text)], tools=tools
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("customer_text,arguments", [
+    ("tienes zapatillas de menos de 300 soles?", {"q": "zapatillas", "precioMax": 300}),
+    ("zapatillas por debajo de 300", {"q": "zapatillas", "precioMax": 300}),
+    ("zapatillas hasta S/ 300", {"q": "zapatillas", "precioMax": "300.00"}),
+    ("zapatillas desde 100", {"q": "zapatillas", "precio_min": 100}),
+])
+async def test_price_filter_echoed_from_customer_message_is_kept(customer_text, arguments):
+    amount = "S/ 100" if "precio_min" in arguments else "S/ 300"
+    uc, conv, _, _, _, _ = _search_world(f"No encontré zapatillas por menos de {amount}", arguments)
+
+    events = await run(uc, conv, customer_text)
+
+    assert events[-1].message.text == f"No encontré zapatillas por menos de {amount}"
+
+
+def test_budget_argument_is_kept_apart_from_tool_amounts():
+    turn = _Turn()
+    turn.set_customer_text("tengo un presupuesto de S/ 300")
+    turn.authorize_filter_arguments({"presupuestoMax": 300, "precioMax": 450, "precio_min": "x"})
+    # The budget is filter evidence only; `authorized_amounts` stays tool-only.
+    assert turn.customer_filter_amounts == {Decimal("300")}
+    assert turn.authorized_amounts == set()
+
+
+@pytest.mark.asyncio
+async def test_price_filter_not_in_customer_message_is_replaced():
+    uc, conv, _, _, _, _ = _search_world(
+        "No encontré zapatillas por menos de S/ 500", {"q": "zapatillas", "precioMax": 500}
+    )
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "No encontré zapatillas por menos de ese importe"
+
+
+@pytest.mark.asyncio
+async def test_customer_amount_in_another_argument_is_not_authorized():
+    uc, conv, _, _, _, _ = _search_world("Cuesta S/ 300", {"q": "300", "talla": "300"})
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "Cuesta ese importe"
+
+
+@pytest.mark.asyncio
+async def test_invented_product_price_is_still_replaced_with_a_customer_filter():
+    uc, conv, _, _, _, _ = _search_world(
+        "Menos de S/ 300 hay las Nike a S/ 199.90", {"q": "zapatillas", "precioMax": 300}
+    )
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "Menos de S/ 300 hay las Nike a ese importe"
+
+
+@pytest.mark.asyncio
+async def test_customer_budget_is_never_authorized_as_a_product_price():
+    """RN-CNV-12 / SPEC-05 Req. 7: "300" as budget does not authorize "S/ 300" as price."""
+    uc, conv, _, _, _, _ = _search_world(
+        "Sí, hay una a S/ 300", {"q": "zapatillas", "precioMax": 300}
+    )
+
+    events = await run(uc, conv, "tengo 300 de presupuesto")
+
+    assert events[-1].message.text == "Sí, hay una a ese importe"
+
+
+@pytest.mark.asyncio
+async def test_budget_filter_echo_survives_next_to_a_tool_price():
+    tools = FakeToolExecutor({
+        "buscar_productos": ToolResult("OK", {"texto": "Nike Revolution 7: S/ 279.90"}),
+    })
+    uc, conv, _, _, _, _ = build(
+        [tool_turn("c1", "buscar_productos", {"q": "zapatillas", "precioMax": 300}),
+         reply("Con tu presupuesto de S/ 300: Nike Revolution 7 a S/ 279.90")],
+        tools=tools,
+    )
+
+    events = await run(uc, conv, "menos de 300")
+
+    assert events[-1].message.text == (
+        "Con tu presupuesto de S/ 300: Nike Revolution 7 a S/ 279.90")
+
+
+@pytest.mark.asyncio
+async def test_size_number_is_not_authorized_as_a_price():
+    uc, conv, _, _, _, _ = _search_world(
+        "La talla 42 cuesta S/ 42", {"q": "zapatillas", "talla": "42", "precioMax": 300}
+    )
+
+    events = await run(uc, conv, "talla 42 por menos de 300")
+
+    assert events[-1].message.text == "La talla 42 cuesta ese importe"
+
+
+@pytest.mark.asyncio
+async def test_failed_tool_call_does_not_authorize_its_price_filter():
+    uc, conv, _, _, _, _ = _search_world(
+        "No encontré nada por menos de S/ 300", {"q": "zapatillas", "precioMax": 300},
+        code="SERVICIO_NO_DISPONIBLE",
+    )
+
+    events = await run(uc, conv, "zapatillas por debajo de 300")
+
+    assert events[-1].message.text == "No encontré nada por menos de ese importe"
+
+
+@pytest.mark.asyncio
+async def test_price_filter_authorization_does_not_leak_to_the_next_turn():
+    uc, conv, _, _, _, _ = _search_world(
+        "Menos de S/ 300", {"q": "zapatillas", "precioMax": 300}
+    )
+    await run(uc, conv, "zapatillas por debajo de 300")
+    # A fresh turn without a tool call has no filter evidence.
+    uc2, conv2, _, _, _, _ = build([reply("Sigue siendo S/ 300")])
+
+    events = await run(uc2, conv2, "gracias")
+
+    assert events[-1].message.text == "Sigue siendo ese importe"
+
+
+@pytest.mark.asyncio
+async def test_corrected_replies_never_expose_placeholders():
+    tools = FakeToolExecutor({"ver_carrito": ToolResult("OK", {"currency": "PEN", "total": "1.00"})})
+    uc, conv, _, _, _, _ = build(
+        [tool_turn("c1", "ver_carrito", {}),
+         reply("Total S/ 999.00 con 40% de descuento y envío S/ 25.00")],
+        tools=tools,
+    )
+
+    events = await run(uc, conv)
+
+    text = events[-1].message.text
+    assert text == "Total ese importe con ese descuento y envío ese importe"
+    assert "[" not in text and "no verificado" not in text

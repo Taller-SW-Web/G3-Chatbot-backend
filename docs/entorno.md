@@ -126,6 +126,14 @@ defecto) deja el envío al worker del outbox: `POST /pago` solo encola y un SMTP
 lento no bloquea la compra. Solo si el worker está deshabilitado se activa
 `NOTIFICATION_SEND_INLINE=true` como fallback documentado.
 
+> **Railway y correo real (#356).** Railway bloquea el SMTP saliente en Free,
+> Trial y Hobby; SMTP solo está disponible en el plan Pro. Si el workspace sigue
+> en Hobby, hace falta un proveedor por API HTTPS (adaptador pendiente) o cambiar
+> de plan. El sandbox de Mailtrap no sirve para producción: usa un proveedor real
+> con remitente verificado y, para SMTP, puerto 587 con STARTTLS (el adaptador no
+> soporta TLS implícito en 465). El enlace del correo abre
+> `/pedido?pedidoId=<id>`, no `/pedidos/<id>`.
+
 Los endpoints de diagnóstico (`/health/dependencies`) y las métricas
 (`/metrics`), con sus alertas mínimas, están en
 [observabilidad](operacion/observabilidad.md).
@@ -255,6 +263,24 @@ producción `local` sigue siendo válido sin configurar nada.
 > pendiente es operativo (bucket y variables en Supabase/Railway, issue backend
 > #254) y se sigue en el runbook §13. Al activar `ATTACHMENT_STORAGE=supabase`,
 > retirar `ALLOW_LOCAL_ATTACHMENTS` para que vuelva el fail-closed.
+
+### Guardarraíl de dominio en turnos con imágenes (#327)
+
+Antes de responder un turno cuyo contexto lleva imágenes, el backend hace una
+llamada extra al LLM (`DomainClassifier`) para decidir si la petición es de la
+tienda; si no lo es, responde el rechazo canónico sin llamar al modelo principal
+ni a herramientas. Tres variables lo controlan:
+
+| Variable | Default | Efecto |
+|---|---|---|
+| `DOMAIN_CLASSIFIER_ENABLED` | `true` | Apaga el guardarraíl sin tocar código. |
+| `DOMAIN_CLASSIFIER_MODEL` | vacío → `LLM_MODEL` | Modelo del clasificador. Vacío usa el modelo principal: **una llamada extra al modelo caro** por cada turno con imágenes en la ventana de 12 mensajes. En producción conviene un modelo barato. |
+| `DOMAIN_CLASSIFIER_TIMEOUT_SECONDS` | `3` | Presupuesto propio del clasificador (positivo, 3-5 s recomendado). El turno principal conserva `LLM_TIMEOUT_SECONDS`; si el clasificador expira o falla, el turno sigue normal (fail-open) y se registra un aviso `domain_classifier_failed`. |
+
+Con `LLM_PROVIDER=fake` (dev y pruebas de carga) el guardarraíl queda
+desactivado en silencio: el guion fijo no puede juzgar imágenes. El clasificador
+recibe como máximo las 6 imágenes más recientes del turno (`MAX_GUARDRAIL_IMAGES`,
+el mismo tope que el contexto del turno).
 
 ### Relay del outbox (RabbitMQ)
 

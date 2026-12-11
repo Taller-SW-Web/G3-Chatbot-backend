@@ -81,6 +81,9 @@ async def test_order_detail_uses_customer_bearer(load_fixture):
     assert route.calls[0].request.headers["authorization"] == "Bearer holder-token"
     assert result == body
     assert result["pago"]["estado"] == "CONFIRMADO"
+    assert result["pago"]["subtotal"] == 129.9
+    assert result["pago"]["descuentoCupon"] == 0
+    assert result["pago"]["costoEnvio"] == 0
     assert result["historialEstados"][-1]["actor"] == "PASARELA_PAGOS"
 
 

@@ -34,10 +34,10 @@ def make_caller(customer=True):
     )
 
 
-def make_cart_use_case(statuses=None, uow=None):
+def make_cart_use_case(statuses=None, uow=None, details=None):
     context = FakeConversationContext()
     cart_uc = ManageCartUseCase(
-        FakeCarts(), FakeItems(), FakeCatalogPort(),
+        FakeCarts(), FakeItems(), FakeCatalogPort(details=details),
         FakeInventoryPort(statuses or {}, default="DISPONIBLE"), context,
         uow or FakeUow(),
     )
@@ -191,8 +191,16 @@ async def test_add_requires_variant_when_attributes_are_missing():
     assert result["requiere_variante"] is True
     assert result["product_id"] == "prod-001"
     assert set(result["faltantes"]) == {"talla", "color"}
+    assert result["texto"] == "Nike Revolution 7: ¿en qué talla y color lo buscas?"
     assert result["bloques"][0]["tipo"] == "SELECTOR_VARIANTE"
-    assert result["bloques"][0]["datos"]["seleccion"] == {}
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-001"
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["image"] == (
+        "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800&q=80"
+    )
+    assert set(datos["faltantes"]) == {"talla", "color"}
+    assert datos["seleccion"] == {}
 
 
 @pytest.mark.asyncio
@@ -203,9 +211,76 @@ async def test_add_selector_keeps_known_size():
     result = await cart_uc.add(
         make_caller(), CONVERSATION_ID, product_id="prod-001", size="42",
         quantity=1)
+    assert result["texto"] == "Nike Revolution 7: ¿en qué color lo buscas?"
     assert result["faltantes"] == ["color"]
     assert result["seleccion"] == {"talla": "42"}
-    assert result["bloques"][0]["datos"]["seleccion"] == {"talla": "42"}
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-001"
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["image"] == (
+        "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800&q=80"
+    )
+    assert datos["faltantes"] == ["color"]
+    assert datos["seleccion"] == {"talla": "42"}
+
+
+@pytest.mark.parametrize("images_payload", [{"images": []}, {"images": None}, {}])
+@pytest.mark.asyncio
+async def test_add_variant_selector_uses_none_when_image_is_missing(images_payload):
+    """Missing product images set `image: None` while keeping product name."""
+    cart_uc, conversations = make_cart_use_case(
+        {"ADI-MED-37-NEG": "DISPONIBLE"},
+        details={
+            "prod-socks": {
+                "product_id": "prod-socks",
+                "name": "Medias adidas RUNxCUSHIONED",
+                "tiene_variantes": True,
+                "variants": [
+                    {"sku": "ADI-MED-37-NEG", "talla": "37-39", "color": "negro"},
+                ],
+                **images_payload,
+            },
+        },
+    )
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-socks", quantity=1)
+    assert result["requiere_variante"] is True
+    assert result["texto"] == (
+        "Medias adidas RUNxCUSHIONED: ¿en qué talla y color lo buscas?"
+    )
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-socks"
+    assert datos["name"] == "Medias adidas RUNxCUSHIONED"
+    assert datos["image"] is None
+    assert set(datos["faltantes"]) == {"talla", "color"}
+    assert datos["seleccion"] == {}
+
+
+@pytest.mark.asyncio
+async def test_add_variant_selector_without_name_keeps_prompt_without_colon():
+    cart_uc, conversations = make_cart_use_case(
+        {"SKU-1": "DISPONIBLE"},
+        details={
+            "prod-noname": {
+                "product_id": "prod-noname",
+                "name": None,
+                "images": ["https://example.com/p.jpg"],
+                "tiene_variantes": True,
+                "variants": [
+                    {"sku": "SKU-1", "talla": "M", "color": "azul"},
+                ],
+            },
+        },
+    )
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-noname", quantity=1)
+    assert result["texto"] == "¿En qué talla y color lo buscas?"
+    datos = result["bloques"][0]["datos"]
+    assert datos["product_id"] == "prod-noname"
+    assert datos["name"] is None
+    assert datos["image"] == "https://example.com/p.jpg"
 
 
 @pytest.mark.asyncio
@@ -234,7 +309,13 @@ async def test_add_by_name_without_attributes_asks_for_variant():
     assert result["requiere_variante"] is True
     assert result["product_id"] == "prod-001"
     assert set(result["faltantes"]) == {"talla", "color"}
+    assert result["texto"] == "Nike Revolution 7: ¿en qué talla y color lo buscas?"
     assert result["bloques"][0]["tipo"] == "SELECTOR_VARIANTE"
+    datos = result["bloques"][0]["datos"]
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["image"] == (
+        "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800&q=80"
+    )
 
 
 @pytest.mark.asyncio
@@ -281,6 +362,94 @@ def _priced_catalog(sku, regular):
             "valid_until": None,
         },
     })
+
+
+def _offer_catalog(sku, regular, offer, valid_until="2999-01-01T00:00:00Z"):
+    return FakeCatalogPort(prices={
+        sku: {
+            "precio_regular": regular,
+            "precio_oferta": offer,
+            "currency": "PEN",
+            "valid_from": "2020-01-01T00:00:00Z",
+            "valid_until": valid_until,
+        },
+    })
+
+
+async def _view_single_line(catalog, sku, *, unit_price_ref, status="DISPONIBLE"):
+    carts, items, uow = FakeCarts(), FakeItems(), FakeUow()
+    cart_uc = ManageCartUseCase(
+        carts, items, catalog, FakeInventoryPort({sku: status}),
+        FakeConversationContext(), uow,
+    )
+    cart = await carts.crear_para_cliente(CUSTOMER_ID)
+    await items.agregar(
+        cart_id=cart.id, product_id="prod-1", sku=sku, name="Zapatilla",
+        quantity=1, unit_price_ref=unit_price_ref,
+    )
+    view = await cart_uc.view(make_caller(), None)
+    [line] = view["bloques"][0]["datos"]["lineas"]
+    return line
+
+
+@pytest.mark.asyncio
+async def test_view_line_exposes_regular_and_final_price_with_a_valid_offer():
+    """The UI needs both prices to cross out the regular one (issue #258)."""
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        _offer_catalog(sku, 229, 179.90), sku, unit_price_ref=229.0,
+    )
+
+    assert line["precio"] == 229.0
+    assert line["precio_regular"] == 229.0
+    assert line["precio_final"] == 179.9
+    assert line["ahorro_pct"] == 21
+    assert line["oferta_hasta"] == "2999-01-01T00:00:00+00:00"
+    assert line["disponible"] is True
+
+
+@pytest.mark.asyncio
+async def test_view_line_without_offer_repeats_the_regular_price_and_hides_offer_extras():
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        _priced_catalog(sku, 100.0), sku, unit_price_ref=100.0,
+    )
+
+    assert line["precio_final"] == line["precio_regular"] == 100.0
+    assert line["ahorro_pct"] is None
+    assert line["oferta_hasta"] is None
+    assert line["disponible"] is True
+
+
+@pytest.mark.asyncio
+async def test_view_line_without_a_price_row_has_null_prices():
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        FakeCatalogPort(prices={}), sku, unit_price_ref=50.0,
+    )
+
+    assert line["disponible"] is False
+    assert line["precio"] is None
+    assert line["precio_regular"] is None
+    assert line["precio_final"] is None
+    assert line["ahorro_pct"] is None
+    assert line["oferta_hasta"] is None
+
+
+@pytest.mark.asyncio
+async def test_view_line_out_of_stock_hides_both_prices_even_with_a_valid_offer():
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        _offer_catalog(sku, 229, 179.90), sku, unit_price_ref=229.0,
+        status="AGOTADO",
+    )
+
+    assert line["disponible"] is False
+    assert line["precio"] is None
+    assert line["precio_regular"] is None
+    assert line["precio_final"] is None
+    assert line["ahorro_pct"] is None
+    assert line["oferta_hasta"] is None
 
 
 @pytest.mark.asyncio

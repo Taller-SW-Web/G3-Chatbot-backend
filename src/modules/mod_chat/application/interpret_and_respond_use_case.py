@@ -31,11 +31,19 @@ from src.modules.mod_chat.application.prompts.system_prompt import (
     build_system_prompt,
 )
 from src.modules.mod_chat.application.tools.action_dispatcher import QUICK_ACTIONS as QUICK_ACTION_TO_TOOL
+from src.modules.mod_chat.application.tools.tool_blocks import actions
 from src.modules.mod_chat.domain.degraded_mode import DegradedMode
-from src.modules.mod_chat.domain.output_validator import OutputValidator, extract_pen_amounts
+from src.modules.mod_chat.domain.output_validator import (
+    OutputValidator,
+    extract_numbers,
+    extract_pen_amounts,
+)
+from src.modules.mod_chat.domain.purchase_intent import is_generic_purchase_intent
 from src.modules.mod_chat.ports.chatbot_service_port import ConversationNotFoundError
+from src.modules.mod_chat.ports.domain_classifier_port import DomainClassifier
 from src.modules.mod_chat.ports.llm_provider_port import (
     Completed,
+    ImagePart,
     LLMError,
     LLMEvent,
     LLMMessage,
@@ -57,6 +65,7 @@ from src.modules.mod_chat.ports.tool_executor_port import (
 from src.shared.application.ports.conversation_repository_port import ConversationRepositoryPort
 from src.shared.application.ports.message_repository_port import MessageRepositoryPort
 from src.shared.application.unit_of_work_port import UnitOfWorkPort
+from src.shared.domain.block import QuickActionId
 from src.shared.domain.caller_identity import CallerIdentity
 from src.shared.domain.entities.conversation import Conversation
 from src.shared.domain.entities.message import Message, MessageRole
@@ -65,6 +74,7 @@ from src.shared.domain.request_context import correlation_id_var
 logger = logging.getLogger(__name__)
 
 CONTEXT_MESSAGES = 12  # ADR-0005: summary + last 12 messages
+MAX_GUARDRAIL_IMAGES = 6  # SPEC-23: same per-turn cap the turn context uses, never a longer classifier payload
 MAX_ITERATIONS = 5  # ADR-0005: LLM calls per customer message
 MAX_VALIDATION_FAILURES = 1  # SPEC-05 Req. 6: invalid tool arguments get at most 1 retry
 TITLE_MAX_CHARS = 40  # SPEC-05 Req. 1 (matches ck_conversation_title_length)
@@ -91,6 +101,17 @@ ITERATION_LIMIT_TEXT = (
 INVALID_ARGUMENTS_TEXT = "No entendí bien lo que necesitas, ¿puedes darme más detalle?"
 IMAGE_DEGRADED_TEXT = (
     "No pude analizar la imagen en este momento. Cuéntame con palabras qué buscas y te ayudo."
+)
+_PURCHASE_CLARIFICATION = "¿Qué tipo de producto buscas?"
+_SUGGESTED_CATEGORIES = ("zapatillas", "polos", "chimpunes")
+
+_PRICE_FILTER_KEYS = frozenset({"precio_min", "precio_max", "presupuesto_max"})
+
+# Canonical refusal of the image domain guardrail (#327, SPEC-05 Req. 3). It is persisted verbatim instead of any
+# model text, so an off-domain image turn leaves no precedent in the history that later turns could follow.
+OUT_OF_DOMAIN_TEXT = (
+    "Solo puedo ayudarte con compras en nuestra tienda deportiva: productos, pedidos y postventa. "
+    "¿Qué te gustaría hacer?"
 )
 
 _MONEY_EVIDENCE_KEYS = frozenset({
@@ -133,11 +154,14 @@ class InterpretAndRespondUseCase:
         output_validator: OutputValidator | None = None,
         degraded_mode: DegradedMode | None = None,
         attachments=None,
+        domain_classifier: DomainClassifier | None = None,
+        domain_classifier_timeout_seconds: float = 3.0,
     ):
         """`sanitize_text` redacts sensitive data (SPEC-05 Req. 9) before persistence or prompting.
 
         The production container supplies SensitiveDataFilter. The identity default keeps direct
         constructions explicit and convenient for tests and adapters that do not use the container.
+        `domain_classifier_timeout_seconds` is the guardrail's own budget, independent of `llm_timeout_seconds`.
         """
         self._conversations = conversations
         self._messages = messages
@@ -151,6 +175,8 @@ class InterpretAndRespondUseCase:
         self._output_validator = output_validator or OutputValidator()
         self._degraded_mode = degraded_mode or DegradedMode()
         self._attachments = attachments
+        self._domain_classifier = domain_classifier
+        self._classifier_timeout = domain_classifier_timeout_seconds
 
     @staticmethod
     def _supports_otp_kwarg(fn: Callable[..., str]) -> bool:
@@ -332,8 +358,44 @@ class InterpretAndRespondUseCase:
                     yield BlockEvent(block)
                 yield FinalEvent(final.message)
                 return
+            if images and await self._is_off_domain(conversation.id, customer_text, dialogue, images):
+                reply, refusal_blocks = self._out_of_domain_reply(
+                    {tool.name for tool in self._tools.definitions()}
+                )
+                final = await self._persist_reply(conversation.id, reply, refusal_blocks, turn, started)
+                logger.info("conversation %s turn refused: off-domain image guardrail", conversation.id)
+                yield TokenEvent(final.message.text)
+                for block in refusal_blocks:
+                    yield BlockEvent(block)
+                yield FinalEvent(final.message)
+                return
+            memory = await self._conversations.get_context(conversation.id)
+            normalized = fold(customer_text).strip(" .!,;¿?¡")
+            forced = None
+            if memory.get("crossSellPending") and normalized not in {"no gracias", "no, gracias", "no"}:
+                memory["crossSellPending"] = False
+                await self._conversations.save_context(conversation.id, memory)
+            if not has_images and is_generic_purchase_intent(customer_text):
+                category_actions = actions(*(
+                    {
+                        "id": QuickActionId.BUSCAR_POR_CATEGORIA.value,
+                        "etiqueta": category.capitalize(),
+                        "payload": {"categoria": category},
+                    }
+                    for category in _SUGGESTED_CATEGORIES
+                ))
+                # Existing quick-action clients read the top-level list.
+                category_actions["acciones"] = category_actions["datos"]["acciones"]
+                final = await self._persist_reply(
+                    conversation.id, _PURCHASE_CLARIFICATION, [category_actions], turn, started
+                )
+                yield TokenEvent(final.message.text)
+                yield BlockEvent(category_actions)
+                yield FinalEvent(final.message)
+                return
             context = self._build_context(conversation, dialogue, images)
             turn.authorize_history(dialogue)
+            turn.set_customer_text(customer_text)
             tool_definitions = self._tools.definitions()
             execution = ToolExecutionContext(
                 conversation_id=conversation.id,
@@ -341,12 +403,6 @@ class InterpretAndRespondUseCase:
                 anonymous_sid=caller.anonymous_sid,
                 access_token=caller.access_token,
             )
-            memory = await self._conversations.get_context(conversation.id)
-            normalized = fold(customer_text).strip(" .!,;¿?¡")
-            forced = None
-            if memory.get("crossSellPending") and normalized not in {"no gracias", "no, gracias", "no"}:
-                memory["crossSellPending"] = False
-                await self._conversations.save_context(conversation.id, memory)
             if memory.get("crossSellLastProduct") and normalized in {
                 "quiero complementos", "ver complementos", "muestrame complementos", "complementos"}:
                 forced = ("recomendar_productos", {"actividad": "complementos", "omitirPreguntas": True})
@@ -381,7 +437,7 @@ class InterpretAndRespondUseCase:
                         elif isinstance(event, Completed) and event.usage is not None:
                             turn.input_tokens += event.usage.prompt_tokens
                             turn.output_tokens += event.usage.completion_tokens
-                    turn.text_parts.extend(iteration_text)
+                    turn.add_text(iteration_text)
 
                     if not calls:
                         if not "".join(turn.text_parts).strip():
@@ -409,7 +465,8 @@ class InterpretAndRespondUseCase:
                         )
                         for tool_block in result.blocks:
                             block = dict(tool_block)
-                            turn.add_block(block)
+                            if not turn.add_block(block):
+                                continue  # same product already on screen this turn
                             if block.get("tipo") != "CARRITO":
                                 yield BlockEvent(block)  # carts stream once, after the last tool ran
                     if turn.validation_failures > MAX_VALIDATION_FAILURES:
@@ -441,9 +498,11 @@ class InterpretAndRespondUseCase:
                         search_call, execution, turn, conversation.id,
                     )
                     if search_result.code == "OK":
-                        turn.blocks.extend(dict(b) for b in search_result.blocks)
                         for search_block in search_result.blocks:
-                            yield BlockEvent(dict(search_block))
+                            block = dict(search_block)
+                            if not turn.add_block(block):
+                                continue  # same product already on screen this turn
+                            yield BlockEvent(block)
                     else:
                         reply = self._degraded_mode.responder("").texto
                 # Persist the validated text before publishing it, including on degraded turns.
@@ -472,6 +531,56 @@ class InterpretAndRespondUseCase:
             final.latency_ms,
         )
         yield FinalEvent(final.message)
+
+    async def _is_off_domain(
+        self,
+        conversation_id: uuid.UUID,
+        customer_text: str,
+        dialogue: Sequence[Message],
+        images: Mapping[uuid.UUID, Sequence[ImagePart]],
+    ) -> bool:
+        """Domain guardrail for turns whose context carries images (#327).
+
+        Judges the current customer text with the most recent images the model would see, capped at
+        `MAX_GUARDRAIL_IMAGES` per turn (SPEC-23). The classifier has its own budget
+        (`DOMAIN_CLASSIFIER_TIMEOUT_SECONDS`), so it never spends the main turn's `llm_timeout_seconds`.
+        Fails open: a classifier error, timeout or unusable output logs a warning and lets the normal turn
+        (hardened prompt) run.
+        """
+        if self._domain_classifier is None:
+            return False
+        ordered = [part for message in dialogue for part in images.get(message.id, ())]
+        if not ordered:
+            return False
+        try:
+            verdict = await asyncio.wait_for(
+                self._domain_classifier.classify(customer_text, ordered[-MAX_GUARDRAIL_IMAGES:]),
+                self._classifier_timeout,
+            )
+        except Exception as exc:  # fail open, never surface a classifier failure to the customer
+            logger.warning(
+                "domain_classifier_failed conversation_id=%s error=%s", conversation_id, type(exc).__name__
+            )
+            return False
+        if not verdict.in_domain:
+            logger.info(
+                "domain_classifier_off_domain conversation_id=%s category=%s", conversation_id, verdict.category
+            )
+        return not verdict.in_domain
+
+    @staticmethod
+    def _out_of_domain_reply(available_tools: set[str]) -> tuple[str, list[dict[str, Any]]]:
+        """Canonical refusal plus the quick actions whose tools are available (same filter as the degraded menu)."""
+        actions = [
+            {"id": action_id, "etiqueta": label}
+            for action_id, label in QUICK_ACTIONS
+            if QUICK_ACTION_TO_TOOL.get(action_id) in available_tools
+        ]
+        if not actions:
+            return OUT_OF_DOMAIN_TEXT, []
+        return OUT_OF_DOMAIN_TEXT, [
+            {"id": str(uuid.uuid4()), "tipo": "ACCIONES_RAPIDAS", "acciones": actions}
+        ]
 
     def _build_context(
         self,
@@ -533,6 +642,7 @@ class InterpretAndRespondUseCase:
             result = ToolResult(code="ERROR_INTERNO", is_error=True)
         if result.code == "OK":
             turn.authorize_result(result)
+            turn.authorize_filter_arguments(call.arguments)
         if result.code == INVALID_ARGUMENTS:
             turn.validation_failures += 1
         turn.tool_names.append(call.name)
@@ -597,10 +707,12 @@ class InterpretAndRespondUseCase:
     ) -> "_Persisted":
         # The final stored reply is authoritative over streamed token fragments. Only successful
         # tool results can authorize commercial amounts; values from the LLM are never evidence.
+        # Customer budgets travel apart: they are quotable only as a filter echo.
         text = self._output_validator.validar(
             text,
             montos=turn.authorized_amounts,
             porcentajes=turn.authorized_percentages,
+            montos_filtro=turn.customer_filter_amounts,
         ).texto
         recommendation_rows = [row for item in blocks if item.get("tipo") == "CARRUSEL_PRODUCTOS"
                                and item.get("datos", {}).get("variant") == "recomendacion"
@@ -624,6 +736,23 @@ class InterpretAndRespondUseCase:
         return _Persisted(message, latency_ms)
 
 
+_PRODUCT_BLOCKS = frozenset({"DETALLE_PRODUCTO", "CARRUSEL_PRODUCTOS"})
+
+
+def _product_key(block: dict[str, Any]) -> frozenset[str] | None:
+    """Identity of the products a block shows, or None when it carries no product ids."""
+    datos = block.get("datos")
+    if not isinstance(datos, dict):
+        return None
+    if block.get("tipo") == "DETALLE_PRODUCTO":
+        items = [datos.get("producto")]
+    else:
+        listed = datos.get("productos")
+        items = listed if isinstance(listed, list) else []
+    ids = {str(i["product_id"]) for i in items if isinstance(i, dict) and i.get("product_id")}
+    return frozenset(ids) if ids else None
+
+
 class _Turn:
     """Mutable bookkeeping of one assistant turn."""
 
@@ -637,12 +766,54 @@ class _Turn:
         self.output_tokens = 0
         self.authorized_amounts: set[Decimal] = set()
         self.authorized_percentages: set[Decimal] = set()
+        self.customer_numbers: set[Decimal] = set()
+        # Customer budgets a tool actually applied as a filter. Never merged into
+        # `authorized_amounts`: the validator only quotes them inside a filter phrase.
+        self.customer_filter_amounts: set[Decimal] = set()
 
-    def add_block(self, block: dict[str, Any]) -> None:
-        """Keep one CARRITO block per turn: the latest tool result replaces earlier snapshots."""
-        if block.get("tipo") == "CARRITO":
+    def set_customer_text(self, text: str) -> None:
+        """Numbers the customer wrote in the current message; scoped to this turn."""
+        self.customer_numbers = extract_numbers(text)
+
+    def authorize_filter_arguments(self, arguments: Mapping[str, Any]) -> None:
+        """A price filter of a successful tool call is quotable only as a filter echo.
+
+        Double check (RN-CNV-12): the argument comes from the model, so it is evidence only
+        when the same number appears in the customer's current message. Even then it stays
+        out of `authorized_amounts`: a budget is not a product price (SPEC-05 Req. 7).
+        """
+        for key, value in arguments.items():
+            if re.sub(r"(?<!^)(?=[A-Z])", "_", str(key)).casefold() not in _PRICE_FILTER_KEYS:
+                continue
+            number = _as_decimal(value)
+            if number is not None and number in self.customer_numbers:
+                self.customer_filter_amounts.add(number)
+
+    def add_text(self, parts: list[str]) -> None:
+        """Append one iteration's text; a space keeps sentences of different iterations apart."""
+        if not parts or not "".join(parts).strip():
+            return
+        if self.text_parts and self.text_parts[-1] and not self.text_parts[-1][-1:].isspace():
+            self.text_parts.append(" ")
+        self.text_parts.extend(parts)
+
+    def add_block(self, block: dict[str, Any]) -> bool:
+        """Add a block unless it repeats one already in the turn; returns whether it was added.
+
+        One CARRITO per turn (the latest snapshot replaces earlier ones), one DETALLE_PRODUCTO per
+        product_id and one CARRUSEL_PRODUCTOS per product id set.
+        """
+        kind = block.get("tipo")
+        if kind == "CARRITO":
             self.blocks[:] = [b for b in self.blocks if b.get("tipo") != "CARRITO"]
+        elif kind in _PRODUCT_BLOCKS:
+            key = _product_key(block)
+            if key is not None and any(
+                b.get("tipo") == kind and _product_key(b) == key for b in self.blocks
+            ):
+                return False
         self.blocks.append(block)
+        return True
 
     def authorize_commercial_values(self, payload: Any) -> None:
         """Collect only allowlisted numeric evidence from successful tool data."""
