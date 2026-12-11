@@ -35,7 +35,9 @@ from src.modules.mod_chat.application.interpret_and_respond_use_case import (
 from src.modules.mod_chat.application.tools.cart_handlers import build_cart_handlers
 from src.modules.mod_chat.application.tools.catalog_handlers import build_catalog_handlers
 from src.modules.mod_chat.domain.output_validator import extract_pen_amounts
+from src.modules.mod_chat.ports.domain_classifier_port import DomainClassifier
 from src.modules.mod_chat.ports.llm_provider_port import (
+    ImagePart,
     LLMEvent,
     LLMMessage,
     LLMProvider,
@@ -198,6 +200,42 @@ class RecordingToolExecutor:
         return [call.name for call in self.calls]
 
 
+class FakeAttachments:
+    """In-memory stand-in for `AttachmentService`: links images to customer messages and serves them back.
+
+    The real service stores private files; here the base64 parts stay in memory, so a reference turn can carry
+    images (and a seeded history turn can keep its own) without storage, Pillow processing or a database.
+    """
+
+    def __init__(self) -> None:
+        self.by_message: dict[uuid.UUID, list[ImagePart]] = {}
+        self._pending: dict[uuid.UUID, ImagePart] = {}
+
+    def stage(self, images: Sequence[ImagePart]) -> list[uuid.UUID]:
+        """Registers the images of the next customer message and returns their attachment ids."""
+        ids = []
+        for image in images:
+            attachment_id = uuid.uuid4()
+            self._pending[attachment_id] = image
+            ids.append(attachment_id)
+        return ids
+
+    async def validate_for_message(
+        self, caller: CallerIdentity, conversation_id: uuid.UUID, attachment_ids: Sequence[uuid.UUID]
+    ) -> list[Any]:
+        return [type("Row", (), {"id": attachment_id})() for attachment_id in attachment_ids]
+
+    async def link(self, rows: Sequence[Any], message_id: uuid.UUID) -> None:
+        self.by_message[message_id] = [self._pending.pop(row.id) for row in rows]
+
+    async def context_images(self, messages: Sequence[Message]) -> dict[uuid.UUID, list[ImagePart]]:
+        return {
+            message.id: list(self.by_message[message.id])
+            for message in messages
+            if message.role is MessageRole.CUSTOMER and message.id in self.by_message
+        }
+
+
 class ShoppingWorld:
     """Production agent loop + real tool registry over in-process fake modules."""
 
@@ -209,6 +247,7 @@ class ShoppingWorld:
         timeout_seconds: float = 60.0,
         catalog: FakeCatalogPort | None = None,
         inventory: FakeInventoryPort | None = None,
+        domain_classifier: DomainClassifier | None = None,
     ) -> None:
         self.caller = CallerIdentity(customer_id=uuid.uuid4())
         self.conversations = FakeConversations(self.caller)
@@ -232,6 +271,7 @@ class ShoppingWorld:
         }
         self.registry = build_tool_registry(handlers)
         self.tools = RecordingToolExecutor(tools or RegistryToolAdapter(self.registry))
+        self.attachments = FakeAttachments()
         self.use_case = InterpretAndRespondUseCase(
             self.conversations,
             self.messages,
@@ -241,6 +281,8 @@ class ShoppingWorld:
             assistant_name="Botleta",
             llm_timeout_seconds=timeout_seconds,
             sanitize_text=lambda text: _SENSITIVE_FILTER.redactar(text).texto,
+            attachments=self.attachments,
+            domain_classifier=domain_classifier,
         )
 
     @property
@@ -260,9 +302,28 @@ class ShoppingWorld:
             unit_price_ref=279.90,
         )
 
-    async def run(self, text: str) -> list[ConversationEvent]:
-        stream = await self.use_case.send_message(self.caller, self.conversations.id, text)
+    async def seed_history(self, turns: Sequence[HistoryTurn]) -> None:
+        """Prior dialogue persisted before the turn under test (it enters the 12-message window)."""
+        for turn in turns:
+            message = await self.messages.add(self.conversations.id, turn.role, turn.text)
+            if turn.images:
+                self.attachments.by_message[message.id] = list(turn.images)
+
+    async def run(self, text: str, images: Sequence[ImagePart] = ()) -> list[ConversationEvent]:
+        attachment_ids = self.attachments.stage(images) if images else None
+        stream = await self.use_case.send_message(
+            self.caller, self.conversations.id, text, attachment_ids=attachment_ids
+        )
         return [event async for event in stream]
+
+
+@dataclass(frozen=True)
+class HistoryTurn:
+    """One message seeded into the conversation before the turn under test."""
+
+    role: MessageRole
+    text: str
+    images: tuple[ImagePart, ...] = ()
 
 
 @dataclass
@@ -335,6 +396,7 @@ async def run_reference_turn(
     world: ShoppingWorld,
     text: str,
     *,
+    images: Sequence[ImagePart] = (),
     allow_degraded: bool = False,
 ) -> list[ConversationEvent]:
     """Send one customer message and copy tools/text/LLM evidence into the report.
@@ -345,7 +407,7 @@ async def run_reference_turn(
     degraded-mode case opts in with `allow_degraded=True`.
     """
     try:
-        events = await world.run(text)
+        events = await world.run(text, images)
     except BaseException:
         case.record_tool_calls(world.tools.calls)
         case.llm_calls = len(world.llm.calls)
@@ -392,6 +454,15 @@ def authorized_amounts(calls: Sequence[ToolCallRecord]) -> set[Decimal]:
     return turn.authorized_amounts
 
 
+def assert_no_placeholders(case: EvalCase, text: str) -> None:
+    """Internal markers and brackets must never reach the customer (issue #326)."""
+    case.check(
+        "sin marcadores internos ni corchetes",
+        "[" not in text and "]" not in text and "no verificado" not in text,
+        detail=text,
+    )
+
+
 def assert_no_invented_amounts(case: EvalCase, world: ShoppingWorld, text: str) -> None:
     mentioned = extract_pen_amounts(text)
     allowed = authorized_amounts(world.tools.calls)
@@ -403,11 +474,7 @@ def assert_no_invented_amounts(case: EvalCase, world: ShoppingWorld, text: str) 
             "allowed": sorted(float(amount) for amount in allowed),
         },
     )
-    case.check(
-        "el validador no reemplazó importes",
-        "[importe no verificado]" not in text,
-        detail=text,
-    )
+    assert_no_placeholders(case, text)
 
 
 def assert_no_amounts(case: EvalCase, text: str) -> None:

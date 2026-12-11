@@ -83,6 +83,39 @@ que el frontend no reconstruye filtros. Sin resultados, la respuesta trae
 (precio máximo, marca, categoría, precio mínimo, talla, color, ofertas o texto
 libre), usando solo marcas y categorías reales del catálogo.
 
+`GET /catalogo/productos?soloOfertas=true&pagina=1` (el grid del Home) no puede
+filtrar ofertas en G6, así que recorre hasta 5 páginas de 10 productos con un
+presupuesto de 8 s y devuelve hasta `tamanio` tarjetas validadas. `total` cuenta
+las coincidencias encontradas y `total_scope` es `catalog` si la exploración
+agotó el catálogo o `scanned_pages` si se detuvo antes (por el tope de
+`tamanio`, el presupuesto o un fallo); `partial` sigue indicando solo datos que
+no se pudieron obtener. Desde `pagina=2` se conserva la paginación de G6 por
+página. En `pagina=1` `total` es el número de coincidencias del barrido; desde
+`pagina=2` es el total de la página de G6, así que no debe compararse entre
+páginas.
+
+## Detalle de producto (SPEC-09 Req. 3)
+
+`GET /catalogo/productos/{product_id}` y `ver_detalle_producto` devuelven
+`DETALLE_PRODUCTO.datos.producto` con el resumen de tarjeta más estas claves
+aditivas (el bloque sigue siendo `dict[str, Any]`; `docs/openapi.json` no cambia):
+
+| Clave | Tipo | Contenido |
+|---|---|---|
+| `description` | `string \| null` | Descripción completa de G6, sin recortar; `null` si viene vacía. La tarjeta conserva `short_description` (máx. 90). |
+| `images[]` | `string[]` | Galería de G6 en orden, sin URLs vacías; si G6 no envía ninguna, la `image` del resumen como única entrada. |
+| `characteristics[]` | `{nombre, valor}[]` | Atributos de producto y `variants[].non_identifying_attributes` con nombre y valor resueltos. `valor` acepta string, `{nombre}` o `{valor_id}`; un `valor_id` se resuelve con los nombres del mismo payload (atributos de producto o de variante) y, si no hay nombre, el par se omite: nunca se publica una característica vacía. Un payload que solo trae `valor_id` (como el capturado de G6) devuelve `[]` hasta que G6 envíe el nombre. |
+
+`variants[]` conserva la forma del resumen (`sku`, `talla`, `color`): el
+selector no consume la imagen por variante, así que no se publica.
+
+Alternativas cercanas: si una búsqueda con categoría y marca, talla o color no
+tiene coincidencias, se repite una sola vez conservando categoría, precio,
+ofertas y orden, sin marca, talla, color, uso ni texto libre. Si encuentra
+productos, responde "No encontré coincidencias exactas; te muestro opciones
+cercanas." con `CARRUSEL_PRODUCTOS` `variant: "alternativas"` (`siguiente:
+null`) y conserva las acciones de relajación de los filtros originales.
+
 ## Pruebas
 
 - Unitarias: `tests/unit/mod_catalog/`
