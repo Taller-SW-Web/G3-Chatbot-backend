@@ -13,6 +13,18 @@
   "product_id": "prod-001",
   "sku_base": "NIK-REV7",
   "tiene_variantes": true,
+  "attributes": [
+    {
+      "caracteristica_id": "uso",
+      "nombre": "Uso",
+      "valor": "Running"
+    },
+    {
+      "caracteristica_id": "cierre",
+      "nombre": "Cierre",
+      "valor": "Cordones"
+    }
+  ],
   "variants": [
     {
       "identifying_attributes": [
@@ -27,7 +39,13 @@
           "caracteristica_id": "color"
         }
       ],
-      "non_identifying_attributes": [],
+      "non_identifying_attributes": [
+        {
+          "caracteristica_id": "material",
+          "nombre": "Material",
+          "valor": "Malla"
+        }
+      ],
       "sku": "NIK-REV7-42-NEG",
       "variant_id": "NIK-REV7-42-NEG"
     },
@@ -44,7 +62,13 @@
           "caracteristica_id": "color"
         }
       ],
-      "non_identifying_attributes": [],
+      "non_identifying_attributes": [
+        {
+          "caracteristica_id": "material",
+          "nombre": "Material",
+          "valor": "Malla"
+        }
+      ],
       "sku": "NIK-REV7-42-BLA",
       "variant_id": "NIK-REV7-42-BLA"
     },
@@ -61,7 +85,13 @@
           "caracteristica_id": "color"
         }
       ],
-      "non_identifying_attributes": [],
+      "non_identifying_attributes": [
+        {
+          "caracteristica_id": "material",
+          "nombre": "Material",
+          "valor": "Malla"
+        }
+      ],
       "sku": "NIK-REV7-43-NEG",
       "variant_id": "NIK-REV7-43-NEG"
     }

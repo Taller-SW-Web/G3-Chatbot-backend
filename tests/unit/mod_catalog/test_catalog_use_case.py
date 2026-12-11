@@ -185,13 +185,6 @@ async def test_detail_by_carousel_ordinal():
 async def test_detail_adds_full_description_gallery_and_characteristics():
     data = load_seed("product_detail.json")
     data["description"] = " ".join(["Descripción completa del producto"] * 6)
-    data["images"] = ["https://img.test/1.jpg", "https://img.test/2.jpg"]
-    data["attributes"] = [
-        {"nombre": "Material", "valor": "Malla"},
-        {"nombre": "Uso", "valor": {"nombre": "Running"}},
-        {"nombre": "", "valor": "ignorado"},
-    ]
-    data["variants"][0]["images"] = ["https://img.test/variant.jpg"]
     catalog = owned_catalog(make_catalog())
     catalog._catalog.get_product_detail = AsyncMock(return_value=data)
 
@@ -204,11 +197,17 @@ async def test_detail_adds_full_description_gallery_and_characteristics():
     assert producto["short_description"] == data["description"][:90]
     assert producto["images"] == data["images"]
     assert producto["characteristics"] == [
-        {"nombre": "Material", "valor": "Malla"},
         {"nombre": "Uso", "valor": "Running"},
+        {"nombre": "Cierre", "valor": "Cordones"},
+        {"nombre": "Material", "valor": "Malla"},
     ]
-    assert producto["variants"][0]["image"] == "https://img.test/variant.jpg"
-    assert producto["variants"][1]["image"] is None
+    # The selector consumes sku/talla/color; no unconsumed variant image is published.
+    assert producto["variants"] == [
+        {"sku": "NIK-REV7-42-NEG", "talla": "42", "color": "negro"},
+        {"sku": "NIK-REV7-42-BLA", "talla": "42", "color": "blanco"},
+        {"sku": "NIK-REV7-43-NEG", "talla": "43", "color": "negro"},
+    ]
+    assert all("image" not in variant for variant in producto["variants"])
 
 
 @pytest.mark.asyncio

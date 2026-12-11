@@ -28,7 +28,11 @@ from src.modules.mod_catalog.domain.product_normalizer import (
     ProductNormalizer,
 )
 from src.modules.mod_catalog.domain.product_ordering import normalize_order, sort_summaries
-from src.modules.mod_catalog.domain.product_projection import normalize_detail, sellable_skus
+from src.modules.mod_catalog.domain.product_projection import (
+    detail_characteristics,
+    normalize_detail,
+    sellable_skus,
+)
 from src.modules.mod_catalog.domain.similar_products import SimilarProducts
 from src.modules.mod_catalog.domain.stock_validator import StockValidator
 from src.modules.mod_catalog.domain.variant_resolver import VariantResolver, known_selection
@@ -879,7 +883,8 @@ class ManageCatalogUseCase(DiscoveryMixin):
         """Full description, gallery and characteristics for SPEC-09 detail.
 
         These keys are additive on top of the card summary; SPEC-05 allows new
-        block keys and cards keep their 90-character `short_description`.
+        block keys and cards keep their 90-character `short_description`. Variant
+        images stay out: the selector only consumes `sku`, `talla` and `color`.
         """
         detail = normalize_detail(data)
         raw_description = detail.get("description")
@@ -888,42 +893,17 @@ class ManageCatalogUseCase(DiscoveryMixin):
             if isinstance(raw_description, str) and raw_description.strip()
             else None
         )
+        raw_images = detail.get("images")
         images = [
-            url.strip() for url in detail.get("images") or []
+            url.strip() for url in raw_images
             if isinstance(url, str) and url.strip()
-        ]
+        ] if isinstance(raw_images, list) else []
         if not images and summary.get("image"):
             images = [summary["image"]]
-        characteristics = []
-        for row in detail.get("attributes") or []:
-            if not isinstance(row, dict):
-                continue
-            name = row.get("nombre")
-            value = row.get("valor")
-            if isinstance(value, dict):
-                value = value.get("nombre")
-            if isinstance(name, str) and name.strip() and isinstance(value, str) and value.strip():
-                characteristics.append({"nombre": name.strip(), "valor": value.strip()})
-        images_by_sku: dict[str, str] = {}
-        for variant in detail.get("variants") or []:
-            if not isinstance(variant, dict):
-                continue
-            sku = str(variant.get("sku") or "")
-            variant_images = [
-                url.strip() for url in variant.get("images") or []
-                if isinstance(url, str) and url.strip()
-            ]
-            if sku and variant_images:
-                images_by_sku[sku] = variant_images[0]
-        variants = [
-            {**variant, "image": images_by_sku.get(str(variant.get("sku") or ""))}
-            for variant in summary.get("variants") or []
-        ]
         return {
             "description": description,
             "images": images,
-            "characteristics": characteristics,
-            "variants": variants,
+            "characteristics": detail_characteristics(detail),
         }
 
     @staticmethod
