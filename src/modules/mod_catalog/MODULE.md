@@ -90,7 +90,9 @@ las coincidencias encontradas y `total_scope` es `catalog` si la exploración
 agotó el catálogo o `scanned_pages` si se detuvo antes (por el tope de
 `tamanio`, el presupuesto o un fallo); `partial` sigue indicando solo datos que
 no se pudieron obtener. Desde `pagina=2` se conserva la paginación de G6 por
-página.
+página. En `pagina=1` `total` es el número de coincidencias del barrido; desde
+`pagina=2` es el total de la página de G6, así que no debe compararse entre
+páginas.
 
 ## Pruebas
 
