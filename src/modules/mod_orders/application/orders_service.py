@@ -34,15 +34,6 @@ def _with_status_label(payload: dict, key: str = "estadoEtiqueta") -> dict:
     return {**payload, key: map_order_status_label(str(payload.get("estado") or ""))}
 
 
-def _cancelled_label(history: list[dict[str, Any]]) -> str:
-    """SPEC-17 §4.1: the cancellation label carries the date of the ANULADO milestone."""
-    for item in reversed(history):
-        if str(item.get("estado") or "").upper() == "ANULADO":
-            fecha = str(item.get("fecha") or "").strip()
-            return f"Anulado el {fecha}" if fecha else "Anulado"
-    return "Anulado"
-
-
 def _order_customer_id(order: dict[str, Any]) -> str | None:
     """Owner of a Ventas order (`contacto.clienteId`, or a root `clienteId`)."""
     contact = order.get("contacto")
@@ -157,12 +148,6 @@ class OrdersService:
                     for m in history
                 ],
             }
-            if str(raw.get("estado") or "").upper() == "ANULADO":
-                label = _cancelled_label(history)
-                detail["estadoEtiqueta"] = label
-                for item in detail["historial"]:
-                    if str(item.get("estado") or "").upper() == "ANULADO":
-                        item["etiqueta"] = label
             if self._order_refs is not None and ref is not None:
                 # SPEC-24: the frontend hides the CSAT block without asking Ventas again.
                 detail["csatEnviado"] = bool(ref.csat_sent)
@@ -203,7 +188,7 @@ class OrdersService:
         fallback: dict[str, Any] = {
             "pedidoId": order_id,
             "estado": estado,
-            "estadoEtiqueta": _cancelled_label(history) if estado == "ANULADO" else map_order_status_label(estado),
+            "estadoEtiqueta": map_order_status_label(estado),
             "fechaProgramada": envio.get("fechaEstimadaEntrega"),
             "distrito": envio.get("distrito"),
             "hitos": [],

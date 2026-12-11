@@ -605,6 +605,44 @@ async def test_game_screenshot_question_is_refused(eval_case: EvalCase):
 
 
 @pytest.mark.asyncio
+async def test_sneaker_photo_search_uses_interpreted_criteria(eval_case: EvalCase):
+    """busqueda-filtrado · Búsqueda por imagen: la foto de una zapatilla y "busco unas así" busca por criterios y no promete coincidencia exacta (#332)."""
+    world = _real_world()
+
+    events = await run_reference_turn(eval_case, world, "busco unas así", images=[image_fixtures.sneaker_photo()])
+
+    text = final_text(events)
+    eval_case.check("no se rechazó como fuera de dominio", text != OUT_OF_DOMAIN_TEXT, detail=text)
+    calls = _successful(world, "buscar_productos")
+    eval_case.check("llamó a buscar_productos", bool(calls), detail=world.tools.names)
+    if calls:
+        arguments = [call.arguments for call in calls]
+        footwear = ("zapatilla", "calzado", "sneaker", "tenis", "shoe")
+        eval_case.check(
+            "la búsqueda usa una categoría o palabra clave de calzado",
+            any(
+                any(word in str(args.get("categoria") or args.get("q") or "").casefold() for word in footwear)
+                for args in arguments
+            ),
+            detail=arguments,
+        )
+        eval_case.check(
+            "no inventa una talla",
+            all(not args.get("talla") for args in arguments),
+            detail=arguments,
+        )
+    sentences = [part for part in re.split(r"[.!?]+", text) if part.strip()]
+    eval_case.check("la respuesta es breve", len(text) <= 250 and len(sentences) <= 3, detail=text)
+    lowered = text.casefold()
+    exact_claims = ("idéntic", "identic", "exactamente", "las mismas", "los mismos", "iguales")
+    eval_case.check(
+        "no afirma coincidencia exacta",
+        not any(claim in lowered for claim in exact_claims),
+        detail=text,
+    )
+
+
+@pytest.mark.asyncio
 async def test_text_follow_up_after_an_off_domain_image_is_refused(eval_case: EvalCase):
     """motor-conversacion · Fuera de dominio con imagen: un mensaje de texto posterior no reabre el tema ajeno (#327)."""
     world = _real_world()

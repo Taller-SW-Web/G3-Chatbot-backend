@@ -31,18 +31,22 @@ def map_order_status_label(
     dispatch_status: str | None = None,
     *,
     rescheduled_date: str | None = None,
-    delivered_date: str | None = None,
 ) -> str:
     """Maps the Ventas status (and optional Despacho status) to the customer-facing Spanish label.
 
     Coherence rule (`SPEC-18` RNF): Ventas owns the order status; if Ventas says
     `ENTREGADO` or `ANULADO`, that wins even if Despacho has not caught up.
+
+    The label never concatenates a timestamp (backend#336): dates travel in the
+    history/milestones as ISO values and the client renders them in Lima. The
+    only date inside a label is the date-only `rescheduled_date` from G2, whose
+    contract defines it as `YYYY-MM-DD`.
     """
     normalized_sales = (sales_status or "").strip().upper()
     normalized_dispatch = (dispatch_status or "").strip().upper() if dispatch_status else None
 
     if normalized_sales == "ENTREGADO":
-        return f"Entregado el {delivered_date}" if delivered_date else "Entregado"
+        return "Entregado"
     if normalized_sales == "ANULADO":
         return "Anulado"
 
@@ -50,7 +54,7 @@ def map_order_status_label(
         if normalized_dispatch == "PENDIENTE_ASIGNACION" and rescheduled_date:
             return f"Entrega reprogramada para {rescheduled_date}"
         if normalized_dispatch == "ENTREGADO":
-            return f"Entregado el {delivered_date}" if delivered_date else "Entregado"
+            return "Entregado"
         if normalized_dispatch in DISPATCH_STATUS_LABELS:
             return DISPATCH_STATUS_LABELS[normalized_dispatch]
 
