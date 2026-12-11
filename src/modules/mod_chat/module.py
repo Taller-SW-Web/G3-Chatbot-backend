@@ -179,14 +179,18 @@ def provide_llm_provider(settings: Settings | None = None) -> LLMProvider:
 
 
 def provide_domain_classifier(settings: Settings | None = None) -> DomainClassifier | None:
-    """Domain guardrail for turns with images (#327). None when disabled or when no real model is configured."""
+    """Domain guardrail for turns with images (#327): None when disabled, with `LLM_PROVIDER=fake`, or without a real model.
+
+    It has its own timeout (`DOMAIN_CLASSIFIER_TIMEOUT_SECONDS`) so the guardrail cannot consume the main
+    turn's `LLM_TIMEOUT_SECONDS`; an empty `DOMAIN_CLASSIFIER_MODEL` reuses `LLM_MODEL` (documented cost).
+    """
     settings = settings or get_settings()
     if not settings.domain_classifier_enabled or settings.llm_provider != "openai":
         return None
     return OpenAIDomainClassifier(
         api_key=settings.llm_api_key,
         model=settings.domain_classifier_model or settings.llm_model,
-        timeout_seconds=settings.llm_timeout_seconds,
+        timeout_seconds=settings.domain_classifier_timeout_seconds,
         reasoning_effort=settings.llm_reasoning_effort,
     )
 
@@ -247,6 +251,7 @@ def build_interpret_and_respond(session: AsyncSession) -> InterpretAndRespondUse
         sanitize_text=sanitize_sensitive_text,
         attachments=provide_attachment_service(session),
         domain_classifier=provide_domain_classifier(settings),
+        domain_classifier_timeout_seconds=settings.domain_classifier_timeout_seconds,
     )
 
 

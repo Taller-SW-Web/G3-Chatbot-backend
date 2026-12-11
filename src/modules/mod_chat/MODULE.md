@@ -69,11 +69,21 @@ la base de datos (#255).
 - Guardarraíl de dominio (#327): si el contexto del turno lleva imágenes (las del
   mensaje o las recientes reenviadas), `DomainClassifier` (Responses API, salida
   JSON estructurada, `DOMAIN_CLASSIFIER_ENABLED`, `DOMAIN_CLASSIFIER_MODEL`, por
-  defecto `LLM_MODEL`) juzga el texto actual con esas imágenes. Si es ajeno a la
-  tienda no hay llamada al LLM principal ni a herramientas: se responde y persiste
-  el rechazo canónico (`OUT_OF_DOMAIN_TEXT`) con las acciones rápidas. Si el
-  clasificador falla o expira, el turno sigue normal (fail-open) y se registra un
-  aviso.
+  defecto `LLM_MODEL`) juzga el texto actual con esas imágenes, como máximo las
+  **6 más recientes** del turno (`MAX_GUARDRAIL_IMAGES`, el mismo tope que el
+  contexto). Si es ajeno a la tienda no hay llamada al LLM principal ni a
+  herramientas: se responde y persiste el rechazo canónico (`OUT_OF_DOMAIN_TEXT`)
+  con las acciones rápidas. Si el clasificador falla o expira, el turno sigue
+  normal (fail-open) y se registra un aviso.
+  - **Costo:** es una llamada **extra** al LLM por cada turno con imágenes en la
+    ventana de 12 mensajes. Con `DOMAIN_CLASSIFIER_MODEL` vacío usa `LLM_MODEL`
+    (el modelo caro): configura uno barato en producción.
+  - **Timeout propio:** `DOMAIN_CLASSIFIER_TIMEOUT_SECONDS` (3 s por defecto,
+    positivo) acota solo al clasificador; el turno principal conserva
+    `LLM_TIMEOUT_SECONDS`, así que un turno con imagen no suma dos veces 15 s.
+  - **Desactivado en silencio** con `LLM_PROVIDER=fake` (dev y pruebas de carga):
+    el guion fijo no puede juzgar imágenes; el turno con imagen responde sin
+    guardarraíl.
 - Un job horario borra `PENDING` de más de 24 h y archivos huérfanos.
 
 ## Retroalimentación (SPEC-24)
@@ -115,7 +125,8 @@ la base de datos (#255).
 - **LLM** (`LLM_PROVIDER=openai`) vía `ports/llm_provider_port.py`; sin API key
   el turno degrada (`DegradedMode`) en lugar de fallar. `LLM_PROVIDER=fake`
   (`ScriptedLLMProvider`) responde con un guion fijo sin red, solo para las
-  pruebas de carga (H5-P2); se rechaza con `APP_ENV=production`.
+  pruebas de carga (H5-P2); se rechaza con `APP_ENV=production` y deja el
+  guardarraíl de dominio desactivado (no hay modelo real que juzgue imágenes).
 - Herramientas de catálogo, carrito, pedidos y postventa, construidas sobre los
   casos de uso públicos de cada módulo.
 - Memoria de conversación y mensajes: adaptadores compartidos de `src/shared`;

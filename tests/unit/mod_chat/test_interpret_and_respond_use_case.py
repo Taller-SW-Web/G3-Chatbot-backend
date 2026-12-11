@@ -118,7 +118,8 @@ class FakeUow:
         self.rollbacks += 1
 
 
-def build(turns, *, tools=None, history=(), conversation=None, sanitize=None, timeout=5.0, attachments=None):
+def build(turns, *, tools=None, history=(), conversation=None, sanitize=None, timeout=5.0, attachments=None,
+          classifier_timeout=3.0):
     conversation = conversation or FakeConversations()
     messages = FakeMessages(history)
     uow = FakeUow()
@@ -127,7 +128,7 @@ def build(turns, *, tools=None, history=(), conversation=None, sanitize=None, ti
     use_case = InterpretAndRespondUseCase(
         conversation, messages, uow, llm, tools,
         assistant_name="Botleta", llm_timeout_seconds=timeout, sanitize_text=sanitize,
-        attachments=attachments,
+        attachments=attachments, domain_classifier_timeout_seconds=classifier_timeout,
     )
     return use_case, conversation, messages, uow, llm, tools
 

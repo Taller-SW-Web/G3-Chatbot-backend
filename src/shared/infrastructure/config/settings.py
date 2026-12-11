@@ -91,10 +91,14 @@ class Settings:
     llm_vision_enabled: bool = True
     # Reasoning effort sent to the model; "none" keeps tools and temperature available.
     llm_reasoning_effort: str = "none"
-    # Domain guardrail for turns with images (#327): an extra cheap LLM call that refuses off-domain image turns.
+    # Domain guardrail for turns with images (#327): an extra LLM call that refuses off-domain image turns.
+    # Off while `llm_provider` is `fake` (dev/load tests): there is no real model to judge with.
     domain_classifier_enabled: bool = True
-    # Empty means "use llm_model".
+    # Empty means "use llm_model", i.e. the expensive model on every image turn: set a cheap model here.
     domain_classifier_model: str = ""
+    # Budget of the guardrail call on its own: an image turn waits at most this plus `llm_timeout_seconds`.
+    # It must stay short (3-5 s) because it runs before the main turn; a timeout fails open.
+    domain_classifier_timeout_seconds: float = 3.0
     # Name the assistant introduces itself with (SPEC-05 Req. 12; provisional value from the spec).
     assistant_name: str = "Botleta"
     # Module base URLs (ADR-0017): mock or real, switched by config without code changes.
@@ -477,6 +481,9 @@ def _build_settings(app_role: str = "api") -> Settings:
         llm_reasoning_effort=_choice("LLM_REASONING_EFFORT", "none", LLM_REASONING_EFFORTS),
         domain_classifier_enabled=os.getenv("DOMAIN_CLASSIFIER_ENABLED", "true").strip().lower() != "false",
         domain_classifier_model=os.getenv("DOMAIN_CLASSIFIER_MODEL", "").strip(),
+        domain_classifier_timeout_seconds=_number(
+            "DOMAIN_CLASSIFIER_TIMEOUT_SECONDS", "3", float, minimum=0.1
+        ),
         assistant_name=os.getenv("ASSISTANT_NAME", "Botleta").strip() or "Botleta",
         modules_mode=_modules_mode(),
         app_env=app_env,
