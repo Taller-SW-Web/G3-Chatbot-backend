@@ -19,7 +19,7 @@ FAKE_CATEGORIES = [
 
 # Category names seeded in G6 (scripts/seed/mcp/taxonomy de
 # G6-Productos-Ofertas-backend): roots Calzado, Ropa, Equipamiento y
-# Accesorios; existing level-2 Fútbol and Running.
+# Accesorios; footwear lives in the level-2 leaves Fútbol and Running.
 G6_CATEGORIES = [
     {"category_id": "cat-calzado", "name": "Calzado"},
     {"category_id": "cat-futbol", "name": "Fútbol"},
@@ -27,6 +27,8 @@ G6_CATEGORIES = [
     {"category_id": "cat-ropa", "name": "Ropa"},
     {"category_id": "cat-equipamiento", "name": "Equipamiento y Accesorios"},
 ]
+
+G6_BRANDS = [{"brand_id": "brand-adidas", "name": "Adidas"}]
 
 
 @pytest.mark.parametrize(
@@ -39,6 +41,9 @@ G6_CATEGORIES = [
         ("tacho", "cat-zapatillas"),
         ("fulbito", "cat-zapatillas"),
         ("zapatillas de fulbito", "cat-zapatillas"),
+        # The G6 leaf is absent here, so the fake fallback still applies.
+        ("zapatillas de futbol", "cat-zapatillas"),
+        ("zapatos de fútbol", "cat-zapatillas"),
         ("buzo", "cat-polos"),
         ("buzos", "cat-polos"),
         ("polo", "cat-polos"),
@@ -58,11 +63,21 @@ def test_alias_resolves_the_real_fake_category(alias, expected):
 @pytest.mark.parametrize(
     ("alias", "expected"),
     [
-        ("zapatilla", "cat-calzado"),
-        ("zapas", "cat-calzado"),
+        ("zapatilla", "cat-running"),
+        ("zapatillas", "cat-running"),
+        ("zapas", "cat-running"),
+        ("chimpun", "cat-futbol"),
         ("chimpunes", "cat-futbol"),
+        ("tabas", "cat-futbol"),
+        ("tacho", "cat-futbol"),
         ("tachos", "cat-futbol"),
         ("zapatillas de fulbito", "cat-futbol"),
+        ("futbol", "cat-futbol"),
+        ("fútbol", "cat-futbol"),
+        ("zapatillas de futbol", "cat-futbol"),
+        ("zapatillas de fútbol", "cat-futbol"),
+        ("zapatos de futbol", "cat-futbol"),
+        ("zapatos de fútbol", "cat-futbol"),
         ("buzo", "cat-ropa"),
         ("polo", "cat-ropa"),
         ("mochila", "cat-equipamiento"),
@@ -72,6 +87,39 @@ def test_alias_aligns_with_the_real_g6_category(alias, expected):
     normalizer = ProductNormalizer(categories=G6_CATEGORIES)
 
     assert normalizer.normalize_category(alias)["category_id"] == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("zapatillas", "cat-running"),
+        ("chimpunes", "cat-futbol"),
+    ],
+)
+def test_normalize_filters_resolves_a_real_g6_leaf_category(query, expected):
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(q=query)
+
+    assert filters.category_id == expected
+    assert filters.q is None
+
+
+def test_brand_filter_still_resolves_with_the_g6_leaf_category():
+    normalizer = ProductNormalizer(categories=G6_CATEGORIES, brands=G6_BRANDS)
+
+    filters = normalizer.normalize_filters(q="zapatillas", marca="adidas")
+
+    assert filters.category_id == "cat-running"
+    assert filters.brand_id == "brand-adidas"
+    assert filters.q is None
+
+
+def test_unknown_category_stays_unresolved_for_clarification():
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(
+        categoria="Inexistente"
+    )
+
+    assert filters.category_id is None
+    assert filters.unresolved_category == "Inexistente"
 
 
 @pytest.mark.parametrize(
@@ -120,6 +168,32 @@ def test_multi_word_alias_wins_over_generic_footwear():
     assert filters.q == "negras"
 
 
+@pytest.mark.parametrize(
+    ("query", "expected_q"),
+    [
+        ("zapatillas de fútbol", None),
+        ("zapatillas de futbol", None),
+        ("zapatos de futbol", None),
+        ("fútbol", None),
+        ("zapatos de fútbol negros", "negros"),
+    ],
+)
+def test_football_footwear_phrase_wins_over_generic_footwear(query, expected_q):
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(q=query)
+
+    assert filters.category_id == "cat-futbol"
+    assert filters.q == expected_q
+
+
+def test_generic_footwear_alias_still_resolves_running():
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(
+        q="zapatillas"
+    )
+
+    assert filters.category_id == "cat-running"
+    assert filters.q is None
+
+
 def test_synonyms_never_invent_a_category_absent_from_the_catalog():
     normalizer = ProductNormalizer(
         categories=[{"category_id": "cat-polos", "name": "Polos"}]
@@ -130,6 +204,17 @@ def test_synonyms_never_invent_a_category_absent_from_the_catalog():
 
 
 def test_default_synonyms_include_the_issue_terms():
-    assert {"tacho", "tachos", "buzo", "buzos", "fulbito", "zapatillas de fulbito"} <= set(
-        DEFAULT_SYNONYMS
-    )
+    assert {
+        "tacho",
+        "tachos",
+        "buzo",
+        "buzos",
+        "fulbito",
+        "zapatillas de fulbito",
+        "futbol",
+        "fútbol",
+        "zapatillas de futbol",
+        "zapatillas de fútbol",
+        "zapatos de futbol",
+        "zapatos de fútbol",
+    } <= set(DEFAULT_SYNONYMS)
