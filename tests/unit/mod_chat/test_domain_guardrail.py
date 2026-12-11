@@ -1,4 +1,5 @@
 """Domain guardrail for turns with images (#327): classifier gate, canonical refusal, adapter and prompt."""
+import asyncio
 import json
 import uuid
 
@@ -14,6 +15,7 @@ from src.modules.mod_chat.application.dto.conversation_events import (
     TokenEvent,
 )
 from src.modules.mod_chat.application.interpret_and_respond_use_case import (
+    MAX_GUARDRAIL_IMAGES,
     OUT_OF_DOMAIN_TEXT,
     QUICK_ACTION_TO_TOOL,
     QUICK_ACTIONS,
@@ -31,7 +33,7 @@ from src.modules.mod_chat.ports.llm_provider_port import (
 )
 from src.modules.mod_chat.ports.tool_executor_port import ToolResult
 from src.shared.domain.entities.message import MessageRole
-from src.shared.infrastructure.config.settings import Settings
+from src.shared.infrastructure.config.settings import Settings, _build_settings
 from tests.fakes.fake_tool_executor import FakeToolExecutor
 from tests.unit.mod_chat.test_interpret_and_respond_use_case import (
     ANA,
@@ -61,12 +63,29 @@ class ScriptedClassifier:
         return verdict
 
 
-async def run_with_image(use_case, conversation, attachments, text, *, image=IMAGE):
-    """Sends a customer message with one attachment whose image the fake storage serves."""
+class SlowClassifier:
+    """Answers only after `delay` seconds, so the guardrail's own deadline is what cuts it."""
+
+    def __init__(self, delay: float):
+        self._delay = delay
+        self.calls = 0
+
+    async def classify(self, text, images):
+        self.calls += 1
+        await asyncio.sleep(self._delay)
+        return OFF_DOMAIN
+
+
+async def run_with_images(use_case, conversation, attachments, text, images):
+    """Sends a customer message with attachments whose images the fake storage serves."""
     stream = await use_case.send_message(ANA, conversation.id, text, attachment_ids=[uuid.uuid4()])
     first = await stream.__anext__()
-    attachments.images = {**attachments.images, first.message.id: [image]}
+    attachments.images = {**attachments.images, first.message.id: list(images)}
     return [first, *[event async for event in stream]]
+
+
+async def run_with_image(use_case, conversation, attachments, text, *, image=IMAGE):
+    return await run_with_images(use_case, conversation, attachments, text, [image])
 
 
 def tools_for_quick_actions(*action_ids):
@@ -156,6 +175,40 @@ async def test_classifier_failure_fails_open_to_the_normal_turn_and_logs_a_warni
     assert len(llm.calls) == 1
     assert next(e for e in events if isinstance(e, FinalEvent)).message.text == "Respuesta normal"
     assert any("domain_classifier_failed" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_classifier_has_its_own_timeout_and_fails_open(caplog):
+    """The guardrail deadline is DOMAIN_CLASSIFIER_TIMEOUT_SECONDS, not the turn's llm_timeout_seconds."""
+    classifier = SlowClassifier(delay=0.3)
+    uc, conv, _, _, llm, _, attachments = build_guarded(
+        [reply("Respuesta normal")], classifier, classifier_timeout=0.01,
+    )
+
+    with caplog.at_level("WARNING"):
+        events = await run_with_image(uc, conv, attachments, "analiza esta imagen")
+
+    # With the main 5 s budget the slow classifier would have answered (and refused) long before it returned.
+    assert classifier.calls == 1
+    assert len(llm.calls) == 1
+    assert next(e for e in events if isinstance(e, FinalEvent)).message.text == "Respuesta normal"
+    assert not any(
+        isinstance(e, TokenEvent) and e.text == OUT_OF_DOMAIN_TEXT for e in events
+    )
+    assert any("domain_classifier_failed" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_guardrail_sends_at_most_six_recent_images_per_turn():
+    classifier = ScriptedClassifier(IN_DOMAIN)
+    uc, conv, _, _, _, _, attachments = build_guarded([reply("Veo unas zapatillas")], classifier)
+    images = [ImagePart(media_type="image/png", data_base64=f"aW1n{i}") for i in range(MAX_GUARDRAIL_IMAGES + 2)]
+
+    await run_with_images(uc, conv, attachments, "¿tienen algo parecido?", images)
+
+    [(_, sent)] = classifier.calls
+    assert len(sent) == MAX_GUARDRAIL_IMAGES
+    assert sent == images[-MAX_GUARDRAIL_IMAGES:]
 
 
 @pytest.mark.asyncio
@@ -298,6 +351,32 @@ def test_provider_wiring_defaults_to_the_llm_model_and_honours_the_flag():
     assert isinstance(custom, OpenAIDomainClassifier) and custom._model == "mini-model"
     assert provide_domain_classifier(Settings(domain_classifier_enabled=False)) is None
     assert provide_domain_classifier(Settings(llm_provider="fake")) is None
+
+
+def test_provider_wiring_gives_the_classifier_its_own_timeout():
+    settings = Settings(llm_timeout_seconds=15.0, domain_classifier_timeout_seconds=2.5)
+
+    classifier = provide_domain_classifier(settings)
+
+    assert isinstance(classifier, OpenAIDomainClassifier)
+    assert classifier._timeout_seconds == 2.5
+
+
+def test_classifier_timeout_setting_defaults_to_three_seconds(monkeypatch):
+    monkeypatch.delenv("DOMAIN_CLASSIFIER_TIMEOUT_SECONDS", raising=False)
+    assert _build_settings().domain_classifier_timeout_seconds == 3.0
+    assert _build_settings().llm_timeout_seconds == 15.0
+
+    monkeypatch.setenv("DOMAIN_CLASSIFIER_TIMEOUT_SECONDS", "5")
+    assert _build_settings().domain_classifier_timeout_seconds == 5.0
+
+
+@pytest.mark.parametrize("raw", ["0", "-2", "soon"])
+def test_classifier_timeout_setting_rejects_non_positive_and_non_numeric_values(raw, monkeypatch):
+    monkeypatch.setenv("DOMAIN_CLASSIFIER_TIMEOUT_SECONDS", raw)
+
+    with pytest.raises(ValueError, match="DOMAIN_CLASSIFIER_TIMEOUT_SECONDS"):
+        _build_settings()
 
 
 # --- System prompt ------------------------------------------------------------------------------------------
