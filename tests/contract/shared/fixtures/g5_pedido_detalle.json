@@ -12,10 +12,14 @@
     "telefono": "+51999888777"
   },
   "pago": {
+    "subtotal": 129.9,
+    "descuentoCupon": 0,
+    "costoEnvio": 0,
     "total": 129.9,
     "moneda": "PEN",
     "metodoPago": "TARJETA_CREDITO",
-    "estado": "CONFIRMADO"
+    "estado": "CONFIRMADO",
+    "codigoCupon": null
   },
   "envio": {
     "modalidad": "DELIVERY",
