@@ -17,6 +17,7 @@ from src.modules.mod_orders.domain.cancellation import (
     refund_message,
     safe_reason,
 )
+from src.modules.mod_orders.domain.datetime_format import format_lima_datetime
 from src.modules.mod_orders.domain.status_mapper import map_order_status_label
 from src.shared.application.ports.order_repository_port import SalesOrderPort
 from src.shared.domain.module_errors import ModuleRequestError, ModuleUnavailableError
@@ -35,10 +36,14 @@ def _with_status_label(payload: dict, key: str = "estadoEtiqueta") -> dict:
 
 
 def _cancelled_label(history: list[dict[str, Any]]) -> str:
-    """SPEC-17 §4.1: the cancellation label carries the date of the ANULADO milestone."""
+    """SPEC-17 §4.1: the cancellation label carries the date of the ANULADO milestone.
+
+    The date is shown in Lima time (RN-SGT-06), never as the raw ISO timestamp
+    from Ventas (backend#336); an unreadable or missing date leaves "Anulado".
+    """
     for item in reversed(history):
         if str(item.get("estado") or "").upper() == "ANULADO":
-            fecha = str(item.get("fecha") or "").strip()
+            fecha = format_lima_datetime(item.get("fecha"))
             return f"Anulado el {fecha}" if fecha else "Anulado"
     return "Anulado"
 

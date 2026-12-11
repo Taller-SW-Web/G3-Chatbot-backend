@@ -196,10 +196,17 @@ def test_tracking_does_not_use_dispatch_before_despachado():
 class CancelledSales(G5ShapeSales):
     """G5 order cancelled by the system; `reason`/`payment_status` vary per test."""
 
-    def __init__(self, reason="STOCK_NO_DISPONIBLE", payment_status="CONFIRMADO", paid_in_history=False):
+    def __init__(
+        self,
+        reason="STOCK_NO_DISPONIBLE",
+        payment_status="CONFIRMADO",
+        paid_in_history=False,
+        cancelled_at="2026-11-10T10:05:00Z",
+    ):
         self.reason = reason
         self.payment_status = payment_status
         self.paid_in_history = paid_in_history
+        self.cancelled_at = cancelled_at
 
     async def get_customer_order(self, order_id, holder_token, *, correlation_id=None):
         order = await super().get_customer_order(order_id, holder_token)
@@ -207,7 +214,7 @@ class CancelledSales(G5ShapeSales):
         if self.paid_in_history:
             history.append({"estado": "PAGADO", "fecha": "2026-11-10T10:01:00Z", "actor": "PASARELA_PAGOS", "motivo": None})
         history.append(
-            {"estado": "ANULADO", "fecha": "2026-11-10T10:05:00Z", "actor": "SISTEMA_PRODUCTOS", "motivo": self.reason}
+            {"estado": "ANULADO", "fecha": self.cancelled_at, "actor": "SISTEMA_PRODUCTOS", "motivo": self.reason}
         )
         order.update(estado="ANULADO", historialEstados=history)
         order["pago"]["estado"] = self.payment_status
@@ -236,6 +243,26 @@ def test_detail_of_a_stock_cancelled_order_exposes_reason_and_refund():
     assert result["motivoAnulacion"] == "STOCK_NO_DISPONIBLE"
     assert result["reembolso"] == REFUND
     assert result["historial"][-1]["motivo"] == "STOCK_NO_DISPONIBLE"
+
+
+def test_detail_cancellation_label_shows_the_date_in_lima_time_not_iso():
+    """backend#336: Ventas sends `2026-12-09T22:49:15.039464Z`; the customer sees 17:49 in Lima."""
+    result = _detail(CancelledSales(reason="PAGO_NO_COMPLETADO", cancelled_at="2026-12-09T22:49:15.039464Z"))
+
+    assert result["estadoEtiqueta"] == "Anulado el 09/12/2026 17:49"
+    assert result["historial"][-1]["etiqueta"] == "Anulado el 09/12/2026 17:49"
+    assert "T22:49" not in str(result["estadoEtiqueta"])
+
+
+def test_tracking_cancellation_label_shows_the_date_in_lima_time():
+    result = _tracking(CancelledSales(cancelled_at="2026-12-09T22:49:15.039464Z"))
+
+    assert result["estadoEtiqueta"] == "Anulado el 09/12/2026 17:49"
+
+
+def test_cancellation_label_without_a_readable_date_is_plain_anulado():
+    assert _detail(CancelledSales(cancelled_at=None))["estadoEtiqueta"] == "Anulado"
+    assert _detail(CancelledSales(cancelled_at="ayer"))["estadoEtiqueta"] == "Anulado"
 
 
 def test_detail_of_an_order_that_is_not_cancelled_has_no_reason_or_refund():
