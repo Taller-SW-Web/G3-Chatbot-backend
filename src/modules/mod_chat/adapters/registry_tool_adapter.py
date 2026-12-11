@@ -19,7 +19,9 @@ _REGISTRY_REJECTIONS = frozenset(
 )
 _BLOCKS_KEY = "bloques"
 _PRODUCT_DETAIL_BLOCK = "DETALLE_PRODUCTO"
-_FACT_MAX_CHARS = 200
+# Generous next to the 90-char card cut: the sentence that answers "what is this for" can be the last
+# one in the description, and TOOL_RESULT_MAX_CHARS (6000) still bounds the whole tool result.
+_FACT_MAX_CHARS = 600
 
 # Tools that need an explicit on-screen click. Confirm re-sends the action with
 # `confirmado: true`; only that UI path (never the LLM) may execute it.
@@ -75,7 +77,9 @@ def _product_facts(blocks: tuple[dict[str, Any], ...]) -> dict[str, str] | None:
     """Compact, price-free product facts for the model from the first detail block (RN-CNV-12).
 
     The block itself never reaches the model, so without this the description that proves what a
-    product is for would be invisible to it. Only trimmed strings are exposed.
+    product is for would be invisible to it. The detail block carries the full `description`
+    (`_detail_extras`); `short_description` is the 90-char card cut and falls back to the product
+    name, so it is only used when it adds information. Only trimmed strings are exposed.
     """
     for block in blocks:
         if block.get("tipo") != _PRODUCT_DETAIL_BLOCK:
@@ -84,13 +88,21 @@ def _product_facts(blocks: tuple[dict[str, Any], ...]) -> dict[str, str] | None:
         product = datos.get("producto") if isinstance(datos, Mapping) else None
         if not isinstance(product, Mapping):
             continue
-        facts = {
-            key: value.strip()[:_FACT_MAX_CHARS]
-            for key, source in (("nombre", "name"), ("descripcion", "short_description"))
-            if isinstance(value := product.get(source), str) and value.strip()
-        }
+        name = _fact(product.get("name"))
+        description = _fact(product.get("description"))
+        if description is None:
+            card_cut = _fact(product.get("short_description"))
+            description = card_cut if card_cut and card_cut != name else None
+        facts = {key: value for key, value in (("nombre", name), ("descripcion", description)) if value}
         return facts or None
     return None
+
+
+def _fact(value: Any) -> str | None:
+    """One trimmed, bounded string, or None when the block has nothing usable."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:_FACT_MAX_CHARS]
 
 
 def _confirmation_prompt(data: Mapping[str, Any]) -> ToolResult | None:

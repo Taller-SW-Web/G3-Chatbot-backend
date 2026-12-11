@@ -244,6 +244,7 @@ def _detail_handler(summary, *, extra_blocks=()):
 async def test_detail_block_exposes_name_and_description_without_prices_to_the_model():
     summary = {
         "product_id": "prod-075", "name": " Adidas Duramo ",
+        "description": "Calzado deportivo para entrenamiento diario",
         "short_description": "Calzado deportivo para entrenamiento diario",
         "price_text": "S/ 179.90", "price": 179.9, "availability": "DISPONIBLE",
     }
@@ -254,6 +255,35 @@ async def test_detail_block_exposes_name_and_description_without_prices_to_the_m
     }
     assert "bloques" not in result.data and result.blocks[0]["tipo"] == "DETALLE_PRODUCTO"
     assert "179" not in str(result.data["producto"])
+
+
+@pytest.mark.asyncio
+async def test_detail_block_uses_the_full_description_not_the_90_char_card_cut():
+    long_description = (
+        "adidas Duramo SL, referencia IE7261, color negro. Amortiguación ligera para el día a día. "
+        "Zapatillas para running y entrenamiento."
+    )
+    summary = {
+        "name": "Adidas Duramo SL",
+        "description": long_description,
+        "short_description": long_description[:90],
+    }
+    adapter = adapter_with(ver_detalle_producto=_detail_handler(summary))
+
+    result = await adapter.execute("ver_detalle_producto", {"nombre": "Adidas Duramo SL"}, ANA)
+
+    assert result.data["producto"]["descripcion"] == long_description
+    assert result.data["producto"]["descripcion"].endswith("running y entrenamiento.")
+
+
+@pytest.mark.asyncio
+async def test_product_without_description_does_not_pose_its_name_as_a_description():
+    summary = {"name": "Adidas Duramo SL", "description": None, "short_description": "Adidas Duramo SL"}
+    adapter = adapter_with(ver_detalle_producto=_detail_handler(summary))
+
+    result = await adapter.execute("ver_detalle_producto", {"nombre": "Adidas Duramo SL"}, ANA)
+
+    assert result.data["producto"] == {"nombre": "Adidas Duramo SL"}
 
 
 @pytest.mark.asyncio
