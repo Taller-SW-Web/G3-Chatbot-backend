@@ -100,6 +100,36 @@ los avisos bloquean el checkout. `precio_final` describe el precio proyectado
 del SKU; el importe que se cobra es siempre `total`, y con una oferta única
 ambos coinciden.
 
+## Latencia de las mutaciones (issue #328)
+
+`add`, `update_quantity` y `remove_item` miden y acotan sus lecturas a G6:
+
+- **Una sola lectura por dato y por operación.** `CartLiveReads`
+  (`application/live_reads.py`) memoiza las filas de precio y de disponibilidad
+  que la operación ya obtuvo. `_check_can_sell` valida el SKU y `_cart_view`
+  reutiliza esa misma respuesta en vez de pedirla otra vez. El memo se crea al
+  entrar a la operación y se descarta con ella: **nunca** vive en la instancia,
+  porque `mod-checkout` y el worker de expiración reutilizan el caso de uso
+  entre peticiones. La spec `validacion-stock` permite exactamente ese alcance
+  ("solo se reutilizan dentro del mismo turno").
+- **Lecturas independientes en paralelo.** La disponibilidad y la verificación
+  por cantidad se piden con `asyncio.gather`; el precio corre junto a la
+  validación de stock. Un SKU rechazado (AGOTADO/INSUFICIENTE) sigue fallando
+  con el error de stock, no con el de precio (RN-CAR-01).
+- **Fail-closed intacto.** Solo se memoizan filas válidas del contrato: una fila
+  ausente o incompatible no se recuerda, y `INDETERMINADO` sigue siendo aviso
+  (nunca disponibilidad). Un fallo o timeout de G6 mantiene el `503
+  SERVICIO_NO_DISPONIBLE` y no escribe la línea.
+
+`remove_item` conserva la vista completa: es la que refresca
+`cart.totals_snapshot` y `unit_price_ref` (ver `docs/checkout-consistencia.md`);
+su costo son las dos lecturas masivas de la vista más la evaluación única.
+
+Evidencia reproducible: `tests/performance/cart_latency_benchmark.py` (grafo de
+llamadas y p50/p95 con una latencia fija por lectura) y
+`tests/unit/mod_cart/test_cart_upstream_reads.py` (número exacto de lecturas por
+mutación, reutilización y rutas de error/timeout).
+
 ## Correlación y observabilidad
 
 El middleware ASGI reutiliza el `X-Correlation-Id` entrante cuando es un UUID
@@ -108,9 +138,16 @@ streaming— y lo deja en `cart.totals_snapshot.correlation_id`. Un fallo de
 promociones deja un `WARNING` con `module`, `status`, `code` y `correlation_id`;
 nunca se registran payloads, tokens ni datos personales.
 
+Cada operación del carrito (`add`, `update_quantity`, `remove_item`, `clear` y
+`GET /carrito`) deja además un `INFO` con `operation`, `completed_ms` y
+`correlation_id`: es la medición de latencia del carrito, complementaria a la
+duración por ruta que ya expone `GET /metrics`.
+
 ## Pruebas
 
-- Unitarias: `tests/unit/mod_cart/`
+- Unitarias: `tests/unit/mod_cart/` (`test_cart_upstream_reads.py` fija el
+  número de lecturas a G6 por mutación)
+- Benchmark determinista: `tests/performance/cart_latency_benchmark.py`
 - Integración: `tests/integration/mod_cart/`
 - Contrato: endpoint ↔ `docs/openapi.json` (tag `mod-cart`)
 
