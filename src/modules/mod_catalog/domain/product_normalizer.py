@@ -22,6 +22,16 @@ SPANISH_STOPWORDS = frozenset({"de", "para", "con", "el", "la", "en", "y"})
 # Mochilas y morrales. The first name present in the current catalog wins,
 # so the same dictionary works against both without inventing categories.
 DEFAULT_SYNONYMS: dict[str, tuple[str, ...]] = {
+    # Football footwear first: "zapatillas de fútbol" contains the generic
+    # "zapatillas", so the explicit phrase must exist as its own alias and be
+    # matched as a phrase before the generic token can claim it. Accents fold,
+    # so the accented and unaccented spellings share one runtime key.
+    "futbol": ("Fútbol", "Zapatillas"),
+    "fútbol": ("Fútbol", "Zapatillas"),
+    "zapatillas de futbol": ("Fútbol", "Zapatillas"),
+    "zapatillas de fútbol": ("Fútbol", "Zapatillas"),
+    "zapatos de futbol": ("Fútbol", "Zapatillas"),
+    "zapatos de fútbol": ("Fútbol", "Zapatillas"),
     "zapas": ("Running", "Zapatillas"),
     "zapatilla": ("Running", "Zapatillas"),
     "zapatillas": ("Running", "Zapatillas"),
