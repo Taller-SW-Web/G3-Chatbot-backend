@@ -364,6 +364,94 @@ def _priced_catalog(sku, regular):
     })
 
 
+def _offer_catalog(sku, regular, offer, valid_until="2999-01-01T00:00:00Z"):
+    return FakeCatalogPort(prices={
+        sku: {
+            "precio_regular": regular,
+            "precio_oferta": offer,
+            "currency": "PEN",
+            "valid_from": "2020-01-01T00:00:00Z",
+            "valid_until": valid_until,
+        },
+    })
+
+
+async def _view_single_line(catalog, sku, *, unit_price_ref, status="DISPONIBLE"):
+    carts, items, uow = FakeCarts(), FakeItems(), FakeUow()
+    cart_uc = ManageCartUseCase(
+        carts, items, catalog, FakeInventoryPort({sku: status}),
+        FakeConversationContext(), uow,
+    )
+    cart = await carts.crear_para_cliente(CUSTOMER_ID)
+    await items.agregar(
+        cart_id=cart.id, product_id="prod-1", sku=sku, name="Zapatilla",
+        quantity=1, unit_price_ref=unit_price_ref,
+    )
+    view = await cart_uc.view(make_caller(), None)
+    [line] = view["bloques"][0]["datos"]["lineas"]
+    return line
+
+
+@pytest.mark.asyncio
+async def test_view_line_exposes_regular_and_final_price_with_a_valid_offer():
+    """The UI needs both prices to cross out the regular one (issue #258)."""
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        _offer_catalog(sku, 229, 179.90), sku, unit_price_ref=229.0,
+    )
+
+    assert line["precio"] == 229.0
+    assert line["precio_regular"] == 229.0
+    assert line["precio_final"] == 179.9
+    assert line["ahorro_pct"] == 21
+    assert line["oferta_hasta"] == "2999-01-01T00:00:00+00:00"
+    assert line["disponible"] is True
+
+
+@pytest.mark.asyncio
+async def test_view_line_without_offer_repeats_the_regular_price_and_hides_offer_extras():
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        _priced_catalog(sku, 100.0), sku, unit_price_ref=100.0,
+    )
+
+    assert line["precio_final"] == line["precio_regular"] == 100.0
+    assert line["ahorro_pct"] is None
+    assert line["oferta_hasta"] is None
+    assert line["disponible"] is True
+
+
+@pytest.mark.asyncio
+async def test_view_line_without_a_price_row_has_null_prices():
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        FakeCatalogPort(prices={}), sku, unit_price_ref=50.0,
+    )
+
+    assert line["disponible"] is False
+    assert line["precio"] is None
+    assert line["precio_regular"] is None
+    assert line["precio_final"] is None
+    assert line["ahorro_pct"] is None
+    assert line["oferta_hasta"] is None
+
+
+@pytest.mark.asyncio
+async def test_view_line_out_of_stock_hides_both_prices_even_with_a_valid_offer():
+    sku = "NIK-REV7-42-NEG"
+    line = await _view_single_line(
+        _offer_catalog(sku, 229, 179.90), sku, unit_price_ref=229.0,
+        status="AGOTADO",
+    )
+
+    assert line["disponible"] is False
+    assert line["precio"] is None
+    assert line["precio_regular"] is None
+    assert line["precio_final"] is None
+    assert line["ahorro_pct"] is None
+    assert line["oferta_hasta"] is None
+
+
 @pytest.mark.asyncio
 async def test_view_commits_snapshot_and_last_seen_price():
     """GET /carrito is a write-through view: commit the snapshot it showed."""

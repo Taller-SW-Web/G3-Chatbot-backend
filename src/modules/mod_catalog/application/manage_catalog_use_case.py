@@ -28,7 +28,11 @@ from src.modules.mod_catalog.domain.product_normalizer import (
     ProductNormalizer,
 )
 from src.modules.mod_catalog.domain.product_ordering import normalize_order, sort_summaries
-from src.modules.mod_catalog.domain.product_projection import normalize_detail, sellable_skus
+from src.modules.mod_catalog.domain.product_projection import (
+    detail_characteristics,
+    normalize_detail,
+    sellable_skus,
+)
 from src.modules.mod_catalog.domain.similar_products import SimilarProducts
 from src.modules.mod_catalog.domain.stock_validator import StockValidator
 from src.modules.mod_catalog.domain.variant_resolver import VariantResolver, known_selection
@@ -173,6 +177,10 @@ class ManageCatalogUseCase(DiscoveryMixin):
             raise self.map_module_error(exc) from exc
 
     async def _search(self, args, context, *, discover_offers=False, deadline_at=None):
+        # The Home lists offers with `pagina=1`; page turns keep the upstream
+        # pagination contract so existing clients see one G6 page per request.
+        home_offer_discovery = not discover_offers and bool(args.soloOfertas and args.pagina == 1)
+        discover_offers = discover_offers or home_offer_discovery
         conversation_id = await self._owned_conversation(context)
         memory = await self._read_memory(conversation_id)
         categories, brands = await asyncio.gather(
@@ -202,6 +210,23 @@ class ManageCatalogUseCase(DiscoveryMixin):
         siguiente = None
         if discover_offers:
             summaries, total, exhausted, pages_scanned, partial = await self._discover_offer_products(args, filters, deadline_at=deadline_at)
+            if home_offer_discovery and not summaries:
+                # Keep the empty-search UX (chips, never an empty carousel) and
+                # report the scope the bounded scan actually covered.
+                return {
+                    "code": "OK",
+                    "partial": partial,
+                    "total": 0,
+                    "total_scope": "catalog" if exhausted else "scanned_pages",
+                    "texto": (
+                        ("Resultado parcial: no pudimos obtener algunos datos; puede haber más ofertas. "
+                         if partial else "")
+                        + "No encontré productos con esos filtros."
+                        + (" La búsqueda es parcial; puede haber más ofertas." if not exhausted else "")
+                        + " Prueba quitando un filtro o buscando por categoría."
+                    ),
+                    "bloques": self._relaxation_block(args, filters, categories, brands),
+                }
             scope = "catalog" if exhausted else "scanned_pages"
             text = (f"Encontré {total} productos en oferta en el catálogo con esos filtros."
                     if exhausted else
@@ -218,6 +243,12 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 sent_q = filters.q
             items = page.get("items", [])
             if not items:
+                alternatives = await self._nearby_alternatives(
+                    args, filters, categories, brands,
+                    conversation_id=conversation_id, memory=memory, deadline_at=deadline_at,
+                )
+                if alternatives is not None:
+                    return alternatives
                 return {
                     "code": "OK",
                     "total": 0,
@@ -241,6 +272,12 @@ class ManageCatalogUseCase(DiscoveryMixin):
             scope = "page" if args.soloOfertas or local_filter else "catalog"
             if not summaries:
                 # Local filters can empty the page: never render an empty carousel.
+                alternatives = await self._nearby_alternatives(
+                    args, filters, categories, brands,
+                    conversation_id=conversation_id, memory=memory, deadline_at=deadline_at,
+                )
+                if alternatives is not None:
+                    return alternatives
                 return {
                     "code": "OK",
                     "partial": partial,
@@ -301,6 +338,84 @@ class ManageCatalogUseCase(DiscoveryMixin):
             "partial": partial,
             "total_scope": scope,
             **({"complete": exhausted, "pages_scanned": pages_scanned} if discover_offers else {}),
+        }
+
+    async def _nearby_alternatives(
+        self, args, filters, categories, brands, *, conversation_id, memory, deadline_at,
+    ) -> dict[str, Any] | None:
+        """One extra search with the brand/size/color filters dropped (SPEC-06 "Alternativas cercanas").
+
+        Runs only when the search had a category plus at least one of brand, size or
+        color and found nothing. Keeps category, price range, `soloOfertas` and `orden`.
+        The free text `q` and `uso` are dropped too: after category/brand normalization
+        `q` only holds leftover words (brand, color, model) that would re-empty the retry.
+        Returns None when it does not apply or finds nothing, so the caller keeps the
+        classic "Sin resultados" answer. Never recurses: it is the only retry.
+        """
+        category_id = args.categoriaId or filters.category_id
+        brand_id = args.marcaId or filters.brand_id
+        if not category_id or not (brand_id or args.talla is not None or args.color is not None):
+            return None
+        retry_args = args.model_copy(update={
+            "q": None, "marca": None, "marcaId": None, "talla": None, "color": None,
+            "uso": None, "pagina": 1,
+        })
+        retry_filters = NormalizedFilters(category_id=category_id)
+        page = await self._search_page(retry_args, retry_filters)
+        items = page.get("items", [])
+        if not items:
+            return None
+        rows = await self._summarize(items[:10], deadline_at=deadline_at)
+        partial = rows.partial
+        summaries: list[dict[str, Any]] = list(rows)
+        if args.soloOfertas:
+            summaries = [row for row in summaries if row["offer_price"] is not None]
+        if not summaries:
+            return None
+        scope = "page" if args.soloOfertas else "catalog"
+        total = len(summaries) if args.soloOfertas else page.get("total", len(summaries))
+        summaries = sort_summaries(summaries, args.orden)
+        for index, row in enumerate(summaries, 1):
+            row["ref"] = index
+        memory[MEMORY_CAROUSEL_KEY] = [s["product_id"] for s in summaries]
+        memory[MEMORY_FILTERS_KEY] = {
+            # What the carousel really shows: the retry filters, not the original ones.
+            "q": None,
+            "q_normalized": None,
+            "category_id": category_id,
+            "brand_id": None,
+            "precio_min": str(args.precioMin) if args.precioMin is not None else None,
+            "precio_max": str(args.precioMax) if args.precioMax is not None else None,
+            "orden": args.orden,
+            "solo_ofertas": args.soloOfertas,
+            "talla": None,
+            "color": None,
+        }
+        await self._save_memory(conversation_id, memory)
+        text = "No encontré coincidencias exactas; te muestro opciones cercanas."
+        if partial:
+            text += " Resultado parcial: no pudimos obtener algunos productos o datos."
+        return {
+            "code": "OK",
+            "texto": text,
+            "bloques": [
+                {
+                    "id": uuid.uuid4().hex,
+                    "tipo": "CARRUSEL_PRODUCTOS",
+                    "datos": {
+                        "productos": summaries,
+                        "partial": partial,
+                        "total": total,
+                        "variant": "alternativas",
+                        # Alternatives are not a page of the original filters: no page turn.
+                        "siguiente": None,
+                    },
+                },
+                *self._relaxation_block(args, filters, categories, brands),
+            ],
+            "total": total,
+            "partial": partial,
+            "total_scope": scope,
         }
 
     async def _search_page(self, args, filters, *, use: str | None = None) -> dict[str, Any]:
@@ -411,7 +526,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
         if "soloOfertas" in base:
             drops.append(("soloOfertas", "Buscar sin limitar a ofertas"))
         if "q" in base:
-            drops.append(("q", "Buscar sin texto libre"))
+            drops.append(("q", "Quitar la búsqueda por texto"))
         return [
             {
                 "id": "BUSCAR_PRODUCTOS",
@@ -431,10 +546,12 @@ class ManageCatalogUseCase(DiscoveryMixin):
         return None
 
     async def _discover_offer_products(self, args, filters, *, deadline_at=None):
-        """Scan bounded pages only for chat discovery; REST retains upstream pagination.
+        """Scan bounded pages for chat discovery and the Home offer list.
 
-        At most 50 unique products, ten concurrent detail reads per page and the
-        existing per-product commercial caps. Retain only validated pages on failure.
+        REST page 1 with `soloOfertas` uses this path; page turns keep upstream
+        pagination. At most 50 unique products, ten concurrent detail reads per
+        page and the existing per-product commercial caps. Retain only validated
+        pages on failure.
         """
         summaries = []
         seen = set()
@@ -509,6 +626,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
         except Exception as exc:
             raise self.map_module_error(exc, inactive=True) from exc
         summary = (await self._summarize([data], prefetched={product_id: data}))[0]
+        producto = {**summary, **self._detail_extras(data, summary)}
         try:
             extras = await self.cross_sell(product_id, context)
         except Exception:
@@ -519,7 +637,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
             "bloques": [{
                 "id": uuid.uuid4().hex,
                 "tipo": "DETALLE_PRODUCTO",
-                "datos": {"producto": summary},
+                "datos": {"producto": producto},
             }, *extras],
         }
 
@@ -871,6 +989,34 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 {"sku": str(v.get("sku")), "talla": v.get("talla"), "color": v.get("color")}
                 for v in variants if v.get("sku")
             ],
+        }
+
+    @staticmethod
+    def _detail_extras(data: dict, summary: dict[str, Any]) -> dict[str, Any]:
+        """Full description, gallery and characteristics for SPEC-09 detail.
+
+        These keys are additive on top of the card summary; SPEC-05 allows new
+        block keys and cards keep their 90-character `short_description`. Variant
+        images stay out: the selector only consumes `sku`, `talla` and `color`.
+        """
+        detail = normalize_detail(data)
+        raw_description = detail.get("description")
+        description = (
+            raw_description.strip()
+            if isinstance(raw_description, str) and raw_description.strip()
+            else None
+        )
+        raw_images = detail.get("images")
+        images = [
+            url.strip() for url in raw_images
+            if isinstance(url, str) and url.strip()
+        ] if isinstance(raw_images, list) else []
+        if not images and summary.get("image"):
+            images = [summary["image"]]
+        return {
+            "description": description,
+            "images": images,
+            "characteristics": detail_characteristics(detail),
         }
 
     @staticmethod

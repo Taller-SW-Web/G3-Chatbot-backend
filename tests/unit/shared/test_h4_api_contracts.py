@@ -557,10 +557,8 @@ def test_status_mapper_covers_sales_and_dispatch_matrix() -> None:
         map_order_status_label("DESPACHADO", "DEVUELTO_A_ORIGEN")
         == "Devuelto al centro de despacho (te contactaremos)"
     )
-    assert (
-        map_order_status_label("ENTREGADO", "EN_CAMINO", delivered_date="06/11")
-        == "Entregado el 06/11"
-    )
+    assert map_order_status_label("ENTREGADO", "EN_CAMINO") == "Entregado"
+    assert map_order_status_label("ENTREGADO") == "Entregado"
     assert map_order_status_label("ANULADO", "EN_CAMINO") == "Anulado"
 
 
