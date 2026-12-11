@@ -343,18 +343,27 @@ class ManageCatalogUseCase(DiscoveryMixin):
     async def _nearby_alternatives(
         self, args, filters, categories, brands, *, conversation_id, memory, deadline_at,
     ) -> dict[str, Any] | None:
-        """One extra search with the brand/size/color filters dropped (SPEC-06 "Alternativas cercanas").
+        """One extra search with every narrowing input dropped (SPEC-06 "Alternativas cercanas").
 
-        Runs only when the search had a category plus at least one of brand, size or
-        color and found nothing. Keeps category, price range, `soloOfertas` and `orden`.
-        The free text `q` and `uso` are dropped too: after category/brand normalization
-        `q` only holds leftover words (brand, color, model) that would re-empty the retry.
-        Returns None when it does not apply or finds nothing, so the caller keeps the
+        Runs when the search had a category plus at least one narrowing input:
+        brand, size, color, free text `q` or `uso`. A category alone would just
+        repeat the empty search, so it does not qualify. Keeps category, price
+        range, `soloOfertas` and `orden`; `q`, `uso` and brand/size/color are
+        dropped because after category/brand normalization they only hold
+        leftovers (brand, color, model) that would re-empty the retry. Returns
+        None when it does not apply or finds nothing, so the caller keeps the
         classic "Sin resultados" answer. Never recurses: it is the only retry.
         """
         category_id = args.categoriaId or filters.category_id
         brand_id = args.marcaId or filters.brand_id
-        if not category_id or not (brand_id or args.talla is not None or args.color is not None):
+        narrowed = (
+            brand_id is not None
+            or args.talla is not None
+            or args.color is not None
+            or filters.q is not None
+            or args.uso is not None
+        )
+        if not category_id or not narrowed:
             return None
         retry_args = args.model_copy(update={
             "q": None, "marca": None, "marcaId": None, "talla": None, "color": None,
