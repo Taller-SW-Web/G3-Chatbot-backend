@@ -51,7 +51,12 @@ def env(monkeypatch):
         "SUPABASE_URL",
         "SUPABASE_SERVICE_KEY",
         "SMTP_HOST",
+        "SMTP_FROM",
         "EMAIL_MODE",
+        "EMAIL_API_URL",
+        "EMAIL_API_KEY",
+        "EMAIL_API_FROM",
+        "EMAIL_API_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -330,6 +335,36 @@ def test_invalid_email_mode_fails_loudly(env):
     env(EMAIL_MODE="mailgun")
 
     with pytest.raises(ValueError, match="EMAIL_MODE"):
+        get_settings()
+
+
+def test_production_boots_with_the_https_api_email_mode(env):
+    """Railway Hobby blocks outbound SMTP; EMAIL_MODE=api is the supported path (#356)."""
+    env(
+        APP_ENV="production",
+        SMTP_HOST="",
+        EMAIL_MODE="api",
+        EMAIL_API_KEY="re_live_key",
+        EMAIL_API_FROM="Botleta <no-reply@botleta.pe>",
+    )
+
+    settings = get_settings()
+
+    assert settings.email_mode == "api"
+    assert settings.email_from_address == "Botleta <no-reply@botleta.pe>"
+    assert settings.unsafe_defaults() == []
+
+
+def test_production_api_mode_without_key_fails_the_boot(env):
+    env(
+        APP_ENV="production",
+        SMTP_HOST="",
+        EMAIL_MODE="api",
+        EMAIL_API_KEY="",
+        EMAIL_API_FROM="Botleta <no-reply@botleta.pe>",
+    )
+
+    with pytest.raises(ValueError, match="EMAIL_API_KEY"):
         get_settings()
 
 

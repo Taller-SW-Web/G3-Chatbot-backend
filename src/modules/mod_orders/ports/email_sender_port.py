@@ -18,6 +18,9 @@ class EmailMessage:
     subject: str
     html: str
     text: str
+    # Stable key for providers that deduplicate a retried send (Resend
+    # `Idempotency-Key`). Optional: in-memory and SMTP senders ignore it.
+    idempotency_key: str | None = None
 
 
 class EmailSenderPort(Protocol):

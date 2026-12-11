@@ -13,6 +13,7 @@ from src.modules.mod_checkout.public import (
     provide_sales_port,
 )
 from src.modules.mod_orders import MODULE_ID
+from src.modules.mod_orders.adapters.api_email_adapter import ApiEmailSender
 from src.modules.mod_orders.adapters.fake_email_sender import FakeEmailSender
 from src.modules.mod_orders.adapters.http.orders_router import create_orders_router
 from src.modules.mod_orders.adapters.internal_email_notifier import InternalEmailNotifier
@@ -40,14 +41,24 @@ REQUIRED_CAPABILITIES = (DISPATCH_PORT,)
 
 
 def provide_email_sender(settings: Settings | None = None):
-    """Explicit `EMAIL_MODE`: SMTP for real delivery, in-memory fake for development (SPEC-16).
+    """Explicit `EMAIL_MODE`: API HTTPS, SMTP or the in-memory fake (SPEC-16).
 
-    Settings already fails closed in production when the fake would be inferred from
-    a missing SMTP_HOST, so reaching the fake here is always an explicit decision.
+    `api` is the production path on Railway Hobby, where outbound SMTP is
+    blocked (#356). Settings already fails closed in production when the fake
+    would be inferred from a missing transport, and it validates the API
+    URL/key/sender when `EMAIL_MODE=api`, so reaching the fake here is always
+    an explicit decision.
     """
     settings = settings or get_settings()
     if settings.email_mode == "fake":
         return _FAKE_EMAIL_SENDER
+    if settings.email_mode == "api":
+        return ApiEmailSender(
+            settings.email_api_url,
+            settings.email_api_key,
+            settings.email_from_address,
+            timeout_seconds=settings.email_api_timeout_seconds,
+        )
     return SmtpEmailSender(
         host=settings.smtp_host,
         port=settings.smtp_port,
