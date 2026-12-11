@@ -18,6 +18,10 @@ _REGISTRY_REJECTIONS = frozenset(
     {"HERRAMIENTA_DESCONOCIDA", "ARGUMENTOS_INVALIDOS", "REQUIERE_SESION", _CONFIRMATION_REQUIRED}
 )
 _BLOCKS_KEY = "bloques"
+_PRODUCT_DETAIL_BLOCK = "DETALLE_PRODUCTO"
+# Generous next to the 90-char card cut: the sentence that answers "what is this for" can be the last
+# one in the description, and TOOL_RESULT_MAX_CHARS (6000) still bounds the whole tool result.
+_FACT_MAX_CHARS = 600
 
 # Tools that need an explicit on-screen click. Confirm re-sends the action with
 # `confirmado: true`; only that UI path (never the LLM) may execute it.
@@ -51,6 +55,9 @@ class RegistryToolAdapter:
         data = dict(result.data)
         raw_blocks = data.pop(_BLOCKS_KEY, ())  # UI payloads never reach the model
         blocks = tuple(_with_id(b) for b in raw_blocks if isinstance(b, Mapping)) if isinstance(raw_blocks, list) else ()
+        facts = _product_facts(blocks)
+        if facts is not None and "producto" not in data:
+            data["producto"] = facts  # name and description only; prices stay in `texto`
         if result.code == "REQUIERE_SESION" and not blocks:
             # SPEC-03 Req. 3 / SPEC-05 Req. 6: show the login form and keep the
             # pending action so the UI can resume after authentication.
@@ -64,6 +71,38 @@ class RegistryToolAdapter:
         return ToolResult(
             code=result.code, data=data, is_error=result.code in _REGISTRY_REJECTIONS, blocks=blocks
         )
+
+
+def _product_facts(blocks: tuple[dict[str, Any], ...]) -> dict[str, str] | None:
+    """Compact, price-free product facts for the model from the first detail block (RN-CNV-12).
+
+    The block itself never reaches the model, so without this the description that proves what a
+    product is for would be invisible to it. The detail block carries the full `description`
+    (`_detail_extras`); `short_description` is the 90-char card cut and falls back to the product
+    name, so it is only used when it adds information. Only trimmed strings are exposed.
+    """
+    for block in blocks:
+        if block.get("tipo") != _PRODUCT_DETAIL_BLOCK:
+            continue
+        datos = block.get("datos")
+        product = datos.get("producto") if isinstance(datos, Mapping) else None
+        if not isinstance(product, Mapping):
+            continue
+        name = _fact(product.get("name"))
+        description = _fact(product.get("description"))
+        if description is None:
+            card_cut = _fact(product.get("short_description"))
+            description = card_cut if card_cut and card_cut != name else None
+        facts = {key: value for key, value in (("nombre", name), ("descripcion", description)) if value}
+        return facts or None
+    return None
+
+
+def _fact(value: Any) -> str | None:
+    """One trimmed, bounded string, or None when the block has nothing usable."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:_FACT_MAX_CHARS]
 
 
 def _confirmation_prompt(data: Mapping[str, Any]) -> ToolResult | None:

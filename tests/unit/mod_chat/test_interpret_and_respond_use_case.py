@@ -364,6 +364,27 @@ async def test_degraded_mode_runs_only_registered_read_only_keyword_search():
 
 
 @pytest.mark.asyncio
+async def test_degraded_keyword_search_does_not_repeat_a_product_block_of_the_turn():
+    """The degraded fallback goes through the same per-turn dedupe as the agent loop."""
+    carousel = _carousel("a")
+    tools = FakeToolExecutor({
+        "ver_detalle_producto": ToolResult("OK", {}, blocks=(carousel,)),
+        "buscar_productos": ToolResult("OK", {}, blocks=(carousel,)),
+    })
+    uc, conv, messages, *_ = build(
+        [tool_turn("c1", "ver_detalle_producto", {}), LLMUnavailableError("offline")], tools=tools
+    )
+
+    events = await run(uc, conv, "busco zapatillas")
+
+    assert tools.executed[1][0:2] == ("buscar_productos", {"q": "zapatillas"})
+    product_blocks = [e.block for e in events if isinstance(e, BlockEvent) and e.block["tipo"] == "CARRUSEL_PRODUCTOS"]
+    assert product_blocks == [carousel]
+    stored = messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"]
+    assert [b for b in stored if b["tipo"] == "CARRUSEL_PRODUCTOS"] == [carousel]
+
+
+@pytest.mark.asyncio
 async def test_tool_error_is_fed_back_to_the_model():
     """SPEC-05 Req. 6 · Scenario: Herramienta protegida sin sesión."""
     tools = FakeToolExecutor({"listar_pedidos": ToolResult("REQUIERE_SESION", is_error=True)})
@@ -605,6 +626,86 @@ async def test_each_block_of_a_tool_result_is_streamed_and_stored_in_order():
     events = await run(uc, conv)
     assert [e.block for e in events if isinstance(e, BlockEvent)] == [first, second]
     assert messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"] == [first, second]
+
+
+def _detail(product_id):
+    return {"tipo": "DETALLE_PRODUCTO", "datos": {"producto": {"product_id": product_id, "name": product_id}}}
+
+
+def _carousel(*product_ids):
+    return {"tipo": "CARRUSEL_PRODUCTOS", "datos": {"productos": [{"product_id": p} for p in product_ids]}}
+
+
+async def _run_with_tool_blocks(*blocks_per_call):
+    results = iter(ToolResult("OK", {}, blocks=tuple(b)) for b in blocks_per_call)
+    tools = FakeToolExecutor({"ver_detalle_producto": lambda _args: next(results)})
+    turns = [tool_turn(f"c{i}", "ver_detalle_producto", {}) for i in range(len(blocks_per_call))]
+    uc, conv, messages, *_ = build([*turns, reply("listo")], tools=tools)
+    events = await run(uc, conv)
+    stored = messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"]
+    return [e.block for e in events if isinstance(e, BlockEvent)], stored
+
+
+@pytest.mark.asyncio
+async def test_duplicate_product_detail_is_emitted_and_stored_once():
+    emitted, stored = await _run_with_tool_blocks([_detail("prod-1")], [_detail("prod-1")])
+    assert emitted == [_detail("prod-1")] and stored == [_detail("prod-1")]
+
+
+@pytest.mark.asyncio
+async def test_different_product_details_are_both_kept():
+    emitted, stored = await _run_with_tool_blocks([_detail("prod-1")], [_detail("prod-2")])
+    assert emitted == stored == [_detail("prod-1"), _detail("prod-2")]
+
+
+@pytest.mark.asyncio
+async def test_carousel_with_the_same_product_set_is_emitted_once_but_other_sets_are_kept():
+    emitted, stored = await _run_with_tool_blocks(
+        [_carousel("a", "b")], [_carousel("b", "a")], [_carousel("a", "c")]
+    )
+    assert emitted == stored == [_carousel("a", "b"), _carousel("a", "c")]
+
+
+@pytest.mark.asyncio
+async def test_detail_and_carousel_of_the_same_product_do_not_collide():
+    emitted, _ = await _run_with_tool_blocks([_carousel("a")], [_detail("a")])
+    assert [b["tipo"] for b in emitted] == ["CARRUSEL_PRODUCTOS", "DETALLE_PRODUCTO"]
+
+
+@pytest.mark.asyncio
+async def test_follow_up_turn_shows_the_detail_again_because_dedupe_is_per_turn():
+    """#333 dedupes one answer; a later question about the same product may show its card again."""
+    tools = FakeToolExecutor({"ver_detalle_producto": ToolResult("OK", {}, blocks=(_detail("prod-1"),))})
+    uc, conv, messages, *_ = build([
+        tool_turn("c1", "ver_detalle_producto", {}), reply("Aquí está el detalle."),
+        tool_turn("c2", "ver_detalle_producto", {}), reply("Te lo muestro otra vez."),
+    ], tools=tools)
+
+    first = await run(uc, conv, "detalle de las Duramo")
+    second = await run(uc, conv, "¿para qué me servirían?")
+
+    assert [e.block for e in first if isinstance(e, BlockEvent)] == [_detail("prod-1")]
+    assert [e.block for e in second if isinstance(e, BlockEvent)] == [_detail("prod-1")]
+    assert [row["blocks"]["blocks"] for row in messages.by_role(MessageRole.ASSISTANT)] == [
+        [_detail("prod-1")], [_detail("prod-1")],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cart_block_still_streams_once_with_the_latest_snapshot():
+    first, last = {"tipo": "CARRITO", "datos": {"n": 1}}, {"tipo": "CARRITO", "datos": {"n": 2}}
+    emitted, stored = await _run_with_tool_blocks([first], [last])
+    assert emitted == stored == [last]
+
+
+@pytest.mark.asyncio
+async def test_text_of_different_iterations_is_separated():
+    tools = FakeToolExecutor({"buscar_productos": ToolResult("OK", {})})
+    first = [TextDelta("Voy a buscar."), *tool_turn("c1", "buscar_productos", {})]
+    uc, conv, messages, *_ = build([first, reply("Encontré dos.")], tools=tools)
+    events = await run(uc, conv)
+    assert events[-1].message.text == "Voy a buscar. Encontré dos."
+    assert [e.text for e in events if isinstance(e, TokenEvent)] == ["Voy a buscar. Encontré dos."]
 
 
 @pytest.mark.asyncio
