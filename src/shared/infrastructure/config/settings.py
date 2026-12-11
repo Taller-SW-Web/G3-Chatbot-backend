@@ -28,7 +28,9 @@ def _number(name: str, default: str, cast, *, minimum: float):
 OUTBOX_DISPATCH_MODES = ("direct", "broker")
 RABBITMQ_URL_SCHEMES = ("amqp", "amqps")
 MODULE_MODES = ("fake", "http")
-EMAIL_MODES = ("smtp", "fake")
+EMAIL_MODES = ("smtp", "api", "fake")
+DEFAULT_EMAIL_SENDER = "Botleta <no-reply@g3-chatbot.local>"
+DEFAULT_EMAIL_API_URL = "https://api.resend.com/emails"
 MODULES = ("security", "products", "sales", "dispatch")
 # Modules with an in-process fake or an HTTP adapter wired in the container.
 MODULES_WITH_ADAPTERS = ("security", "products", "sales", "dispatch")
@@ -155,9 +157,11 @@ class Settings:
     postventa_timeout_seconds: float = 5.0
     dispatch_timeout_seconds: float = 4.0
     # Order confirmation e-mail (SPEC-16). `EMAIL_MODE=smtp` requires SMTP_HOST;
-    # `EMAIL_MODE=fake` keeps the in-memory sender and delivers nothing. When
-    # EMAIL_MODE is empty it is inferred from SMTP_HOST, but production refuses
-    # that inferred fake: the sender would silently drop every confirmation.
+    # `EMAIL_MODE=api` sends JSON over HTTPS through a Resend-compatible provider
+    # (Railway Hobby blocks outbound SMTP, backend#356); `EMAIL_MODE=fake` keeps
+    # the in-memory sender and delivers nothing. When EMAIL_MODE is empty it is
+    # inferred from SMTP_HOST, but production refuses that inferred fake: the
+    # sender would silently drop every confirmation.
     email_mode: str = ""
     # True when EMAIL_MODE was set explicitly (the only way to accept a fake
     # sender in production). Filled by `__post_init__`.
@@ -166,10 +170,16 @@ class Settings:
     smtp_port: int = 587
     smtp_username: str = ""
     smtp_password: str = field(default="", repr=False)
-    smtp_sender: str = "Botleta <no-reply@g3-chatbot.local>"
+    smtp_sender: str = DEFAULT_EMAIL_SENDER
     smtp_starttls: bool = True
     smtp_timeout_seconds: float = 10.0
-    # Base of the deep link in the e-mail (`/pedidos/{pedidoId}`).
+    # HTTPS e-mail API (`EMAIL_MODE=api`). `EMAIL_API_FROM` is the sender verified
+    # in the provider and falls back to SMTP_FROM; the key is secret and never logged.
+    email_api_url: str = DEFAULT_EMAIL_API_URL
+    email_api_key: str = field(default="", repr=False)
+    email_api_sender: str = ""
+    email_api_timeout_seconds: float = 10.0
+    # Base of the deep link in the e-mail (`/pedido?pedidoId=<id>`).
     frontend_base_url: str = "http://localhost:3000"
     # Off by default: `POST /pago` enqueues the SEND_EMAIL task and the outbox
     # worker sends it, so an SMTP timeout never blocks the purchase. Set it to
@@ -251,6 +261,15 @@ class Settings:
         )
         if self.email_mode == "smtp" and not self.smtp_host:
             raise ValueError("EMAIL_MODE=smtp requires SMTP_HOST")
+        if self.email_mode == "api":
+            if not self.email_api_url:
+                raise ValueError("EMAIL_MODE=api requires EMAIL_API_URL")
+            if not self.email_api_key:
+                raise ValueError("EMAIL_MODE=api requires EMAIL_API_KEY")
+            if not self.email_api_sender and self.smtp_sender == DEFAULT_EMAIL_SENDER:
+                raise ValueError(
+                    "EMAIL_MODE=api requires EMAIL_API_FROM (or SMTP_FROM) with a verified sender"
+                )
         if self.outbox_dispatch_mode not in OUTBOX_DISPATCH_MODES:
             raise ValueError(f"OUTBOX_DISPATCH_MODE must be one of {', '.join(OUTBOX_DISPATCH_MODES)}")
         if self.outbox_dispatch_mode == "broker":
@@ -322,6 +341,11 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return self.app_env in PRODUCTION_ENVIRONMENTS
+
+    @property
+    def email_from_address(self) -> str:
+        """Verified `From`: `EMAIL_API_FROM` wins, then `SMTP_FROM`."""
+        return self.email_api_sender or self.smtp_sender
 
     def unsafe_defaults(self) -> list[str]:
         """Settings that are only acceptable in development (empty list = production-safe)."""
@@ -441,9 +465,10 @@ def _require_production_safe(settings: Settings) -> None:
         return
     if settings.email_mode == "fake" and not settings.email_mode_explicit:
         raise ValueError(
-            "Refusing to start with APP_ENV=production and no SMTP_HOST: the confirmation "
-            "e-mail would use the in-memory sender and never be delivered. Set SMTP_HOST, "
-            "or EMAIL_MODE=fake explicitly to accept that no e-mail is sent."
+            "Refusing to start with APP_ENV=production and no delivery transport: the "
+            "confirmation e-mail would use the in-memory sender and never be delivered. "
+            "Set SMTP_HOST with EMAIL_MODE=smtp, set EMAIL_API_KEY with EMAIL_MODE=api "
+            "(backend#356), or EMAIL_MODE=fake explicitly to accept that no e-mail is sent."
         )
     problems = [
         p for p in settings.unsafe_defaults() if not p.startswith("fake Seguridad")
@@ -531,9 +556,13 @@ def _build_settings(app_role: str = "api") -> Settings:
         smtp_port=_number("SMTP_PORT", "587", int, minimum=1),
         smtp_username=os.getenv("SMTP_USER", "").strip(),
         smtp_password=os.getenv("SMTP_PASSWORD", ""),
-        smtp_sender=os.getenv("SMTP_FROM", "").strip() or "Botleta <no-reply@g3-chatbot.local>",
+        smtp_sender=os.getenv("SMTP_FROM", "").strip() or DEFAULT_EMAIL_SENDER,
         smtp_starttls=os.getenv("SMTP_STARTTLS", "true").strip().lower() != "false",
         smtp_timeout_seconds=_number("SMTP_TIMEOUT_SECONDS", "10", float, minimum=0.1),
+        email_api_url=_optional_http_url("EMAIL_API_URL") or DEFAULT_EMAIL_API_URL,
+        email_api_key=os.getenv("EMAIL_API_KEY", ""),
+        email_api_sender=os.getenv("EMAIL_API_FROM", "").strip(),
+        email_api_timeout_seconds=_number("EMAIL_API_TIMEOUT_SECONDS", "10", float, minimum=0.1),
         frontend_base_url=os.getenv("FRONTEND_BASE_URL", "http://localhost:3000").strip().rstrip("/"),
         notification_send_inline=os.getenv("NOTIFICATION_SEND_INLINE", "false").strip().lower() != "false",
         feedback_inbox_email=(

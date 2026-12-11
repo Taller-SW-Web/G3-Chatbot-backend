@@ -176,6 +176,8 @@ async def test_correo_enviado():
     message = sender.sent[0]
     assert message.to == "maria@ejemplo.com"
     assert message.subject == "Confirmamos tu pedido PED-2026-00891"
+    # Stable key so an API retry after a timeout is not delivered twice (#356).
+    assert message.idempotency_key == "order-confirmation-PED-2026-00891-0"
     assert notifications.rows[(ORDER_ID, 0)]["status"] == "SENT"
     assert outbox.task(0).payload == {"order_id": ORDER_ID, "resend_number": 0}
     assert outbox.tasks[outbox.task(0).id]["status"] == "PROCESSED"

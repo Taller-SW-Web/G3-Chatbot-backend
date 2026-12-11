@@ -26,10 +26,11 @@ router = APIRouter(tags=["health"])
 async def health() -> dict:
     """Liveness: deliberately does not touch the database.
 
-    Declares the e-mail delivery mode (`smtp` or `fake`) and any fake module:
-    an inferred fake sender fails the production boot (backend#250) and fake
-    modules are a degraded channel even with an explicit opt-in (backend#255),
-    so operators can confirm here what the process is really using.
+    Declares the e-mail delivery mode (`smtp`, `api` or `fake`) and any fake
+    module: an inferred fake sender fails the production boot (backend#250) and
+    fake modules are a degraded channel even with an explicit opt-in
+    (backend#255), so operators can confirm here what the process is really
+    using. `api` is the HTTPS JSON sender used on Railway Hobby (#356).
     """
     settings = get_settings()
     missing = registry.optional_missing
