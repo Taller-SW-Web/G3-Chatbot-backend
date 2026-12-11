@@ -6,7 +6,7 @@ import pytest
 
 from src.modules.mod_catalog.application import manage_catalog_use_case as module
 from src.modules.mod_catalog.application.tools import PromotionArguments, RecommendationArguments, SearchArguments
-from src.shared.domain.module_errors import ModuleRequestError
+from src.shared.domain.module_errors import ModuleRequestError, ModuleUnavailableError
 from tests.unit.mod_catalog.test_astra_regressions import cards, g6_detail, g6_service
 from tests.unit.mod_catalog.test_discovery import PRICE
 
@@ -135,6 +135,55 @@ async def test_later_supplier_error_preserves_rate_and_retry_after():
     result = await uc.offers(PromotionArguments(), ctx)
     assert result["partial"] and result["pages_scanned"] == 1
     assert cards(result)[0]["product_id"] == "0"
+
+
+@pytest.mark.asyncio
+async def test_rest_solo_ofertas_page_one_discovers_later_pages():
+    uc, ctx = paged(offers=[12])
+    result = await uc.search(SearchArguments(soloOfertas=True), ctx)
+    assert [row["product_id"] for row in cards(result)] == ["12"]
+    assert result["total"] == 1 and result["total_scope"] == "catalog"
+    assert result["partial"] is False and result["complete"] is True
+    assert [call.kwargs["page"] for call in uc._catalog.search_products.await_args_list] == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_rest_solo_ofertas_page_one_honors_carousel_size_cap():
+    uc, ctx = paged(offers=range(30))
+    result = await uc.search(SearchArguments(soloOfertas=True, tamanio=5), ctx)
+    assert len(cards(result)) == 5
+    assert result["total"] == 10 and result["total_scope"] == "scanned_pages"
+    assert result["partial"] is False and result["pages_scanned"] == 1
+    assert uc._catalog.search_products.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_rest_offer_filter_retains_page_two_behavior():
+    uc, ctx = paged(offers=[12, 25])
+    result = await uc.search(SearchArguments(soloOfertas=True, pagina=2), ctx)
+    assert [row["product_id"] for row in cards(result)] == ["12"]
+    kwargs = uc._catalog.search_products.await_args.kwargs
+    assert kwargs["page"] == 2 and kwargs["size"] == 10
+    assert uc._catalog.search_products.await_count == 1
+    assert result["total_scope"] == "page" and "en esta página" in result["texto"]
+
+
+@pytest.mark.asyncio
+async def test_rest_solo_ofertas_page_one_keeps_validated_pages_on_failure():
+    uc, ctx = paged(offers=[0])
+    original = uc._catalog.search_products.side_effect
+
+    async def search(**kwargs):
+        if kwargs["page"] == 2:
+            raise ModuleUnavailableError("productos")
+        return await original(**kwargs)
+
+    uc._catalog.search_products.side_effect = search
+    result = await uc.search(SearchArguments(soloOfertas=True), ctx)
+    assert [row["product_id"] for row in cards(result)] == ["0"]
+    assert result["partial"] is True and result["complete"] is False
+    assert result["total_scope"] == "scanned_pages" and result["pages_scanned"] == 1
+    assert "puede haber más ofertas" in result["texto"]
 
 
 @pytest.mark.asyncio
