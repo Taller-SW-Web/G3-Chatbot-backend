@@ -163,7 +163,8 @@ def test_anonymous_rest_promotions_and_offer_page_scope():
         response = client.get("/catalogo/productos?soloOfertas=true")
         assert response.status_code == 200
         body = response.json()
-        assert body["total_scope"] == "page" and body["total"] == len(body["items"])
+        # Page 1 discovers offers across the catalog instead of only the page.
+        assert body["total_scope"] == "catalog" and body["total"] == len(body["items"]) == 8
 
 
 @pytest.mark.asyncio
