@@ -133,6 +133,7 @@ def create_cart_router(cart_provider) -> APIRouter:
             raise _problem(exc) from exc
         if result.get("requiere_variante"):
             # The line needs talla/color: a problem+json, not a fake cart body.
+            selector = (result.get("bloques") or [{}])[0].get("datos") or {}
             raise ProblemError(
                 409, "VARIANTE_REQUERIDA", "Variant required",
                 result.get("texto") or None,
@@ -140,6 +141,8 @@ def create_cart_router(cart_provider) -> APIRouter:
                     "product_id": result.get("product_id"),
                     "faltantes": result.get("faltantes", []),
                     "seleccion": result.get("seleccion", {}),
+                    "name": selector.get("name"),
+                    "image": selector.get("image"),
                 },
             )
         return {"mensaje": result["texto"], "carrito": result["bloques"][0]["datos"]}
