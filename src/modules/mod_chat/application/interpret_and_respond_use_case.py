@@ -131,15 +131,18 @@ _WHITESPACE = re.compile(r"\s+")
 CONVERSATION_TITLE_FALLBACK = "Nueva conversación"
 
 # SPEC-05 Req. 1 / RN-CNV-01: closed list of greetings and fillers removed from the start of the title.
-# Longest phrases come first so "buenas tardes" wins over "buenas". `(?!\w)` keeps "holanda" and
-# "buscando" untouched because the filler must end at a word boundary.
+# Longest phrases come first so "buenas tardes" wins over "buenas". The match must end at a word
+# boundary, so "holanda" and "buscando" stay untouched.
 _TITLE_FILLERS = (
-    r"buenos\s+d[ií]as",
-    r"buenas\s+tardes",
-    r"buenas\s+noches",
-    r"me\s+gustar[ií]a",
-    r"qu[eé]\s+tal",
-    r"por\s+favor",
+    "buenos días",
+    "buenos dias",
+    "buenas tardes",
+    "buenas noches",
+    "me gustaría",
+    "me gustaria",
+    "qué tal",
+    "que tal",
+    "por favor",
     "hola",
     "buenas",
     "hey",
@@ -148,9 +151,22 @@ _TITLE_FILLERS = (
     "busco",
     "necesito",
 )
-_TITLE_FILLER = re.compile(rf"^(?:{'|'.join(_TITLE_FILLERS)})(?!\w)[\s,:;.!?…—–-]*", re.IGNORECASE)
+_TITLE_SEPARATORS = " \t,:;.!?…—–-"
 # Edge punctuation only: square brackets stay so redaction placeholders like "[tarjeta oculta]" survive.
 _TITLE_EDGE_PUNCTUATION = re.compile(r"^[\s.,;:!?¡¿…—–\-'\"«»]+|[\s.,;:!?¡¿…—–\-'\"«»]+$")
+
+
+def _sin_muletilla_inicial(title: str) -> str:
+    """Remove one leading greeting/filler when it ends at a word boundary."""
+    folded = title.casefold()
+    for filler in _TITLE_FILLERS:
+        if not folded.startswith(filler):
+            continue
+        end = len(filler)
+        if end < len(title) and (title[end].isalnum() or title[end] == "_"):
+            continue
+        return title[end:].lstrip(_TITLE_SEPARATORS)
+    return title
 
 
 class InvalidMessageError(ValueError):
@@ -168,10 +184,10 @@ def derive_title(text: str) -> str:
     title = _WHITESPACE.sub(" ", text).strip()
     while title:
         title = _TITLE_EDGE_PUNCTUATION.sub("", title).strip()
-        filler = _TITLE_FILLER.match(title)
-        if filler is None:
+        stripped = _sin_muletilla_inicial(title)
+        if stripped == title:
             break
-        title = title[filler.end():]
+        title = stripped
     if not title:
         return CONVERSATION_TITLE_FALLBACK
     return title[:TITLE_MAX_CHARS].rstrip()
