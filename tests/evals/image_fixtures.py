@@ -70,3 +70,14 @@ def game_screenshot() -> ImagePart:
     draw.rectangle([0, 0, SIZE, 30], fill=(0, 0, 0))
     draw.text((10, 4), "SCORE 004200   LIVES x3", fill=(255, 255, 255), font=_font())
     return _to_part(image)
+
+
+def sneaker_photo() -> ImagePart:
+    """Side view of a black sneaker with a white stripe and a "PUMA" label, on a light background."""
+    image = Image.new("RGB", (SIZE, SIZE), (235, 235, 235))
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(40, 230), (60, 130), (120, 120), (170, 160), (260, 170), (290, 210), (290, 240), (40, 240)], fill=(20, 20, 20))
+    draw.rectangle([40, 240, 290, 258], fill=(245, 245, 245), outline=(120, 120, 120))  # sole
+    draw.line([(80, 215), (250, 185)], fill=(255, 255, 255), width=10)  # white stripe
+    draw.text((110, 140), "PUMA", fill=(255, 255, 255), font=_font())
+    return _to_part(image)
