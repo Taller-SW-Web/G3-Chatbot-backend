@@ -25,6 +25,46 @@ def test_precio_inventado_se_corrige_sin_inventar_reemplazo():
     assert result.corregido
 
 
+@pytest.mark.parametrize("texto", [
+    "No hay nada por menos de S/ 300",
+    "No hay nada por debajo de S/ 300",
+    "No hay nada hasta S/ 300",
+    "Con un presupuesto de S/ 300 no hay nada",
+    "El presupuesto es de S/ 300",
+    "Tu presupuesto: S/ 300",
+    "S/ 300 de presupuesto no alcanza",
+    "S/ 300 como presupuesto no alcanza",
+])
+def test_budget_echo_in_a_filter_phrase_is_not_corrected(texto):
+    result = OutputValidator().validar(texto, montos=[], montos_filtro=[Decimal("300")])
+    assert result.texto == texto and not result.corregido
+
+
+def test_budget_echo_is_not_a_product_price():
+    """RN-CNV-12: the customer's number is not tool evidence for a product price."""
+    result = OutputValidator().validar(
+        "Sí, hay una a S/ 300", montos=[], montos_filtro=[Decimal("300")],
+    )
+    assert result.texto == "Sí, hay una a ese importe"
+    assert result.corregido
+
+
+def test_budget_echo_is_kept_only_in_its_filter_clause():
+    result = OutputValidator().validar(
+        "Por menos de S/ 300 hay una a S/ 300", montos=[], montos_filtro=[Decimal("300")],
+    )
+    assert result.texto == "Por menos de S/ 300 hay una a ese importe"
+    assert result.corregido
+
+
+def test_tool_amount_still_wins_over_the_budget():
+    result = OutputValidator().validar(
+        "Hay una a S/ 300", montos=[Decimal("300")], montos_filtro=[Decimal("300")],
+    )
+    assert result.texto == "Hay una a S/ 300"
+    assert not result.corregido
+
+
 def test_sin_resultados_no_acepta_precio_ni_descuento():
     result = OutputValidator().validar("Cuesta 10 soles con 100% de descuento", montos=[])
     assert result.texto == "Cuesta ese importe con ese descuento"

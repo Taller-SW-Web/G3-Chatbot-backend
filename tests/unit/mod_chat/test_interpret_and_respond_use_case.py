@@ -720,11 +720,13 @@ async def test_price_filter_echoed_from_customer_message_is_kept(customer_text, 
     assert events[-1].message.text == f"No encontré zapatillas por menos de {amount}"
 
 
-def test_budget_argument_is_authorized_only_with_customer_evidence():
+def test_budget_argument_is_kept_apart_from_tool_amounts():
     turn = _Turn()
     turn.set_customer_text("tengo un presupuesto de S/ 300")
     turn.authorize_filter_arguments({"presupuestoMax": 300, "precioMax": 450, "precio_min": "x"})
-    assert turn.authorized_amounts == {Decimal("300")}
+    # The budget is filter evidence only; `authorized_amounts` stays tool-only.
+    assert turn.customer_filter_amounts == {Decimal("300")}
+    assert turn.authorized_amounts == set()
 
 
 @pytest.mark.asyncio
@@ -756,6 +758,46 @@ async def test_invented_product_price_is_still_replaced_with_a_customer_filter()
     events = await run(uc, conv, "zapatillas por debajo de 300")
 
     assert events[-1].message.text == "Menos de S/ 300 hay las Nike a ese importe"
+
+
+@pytest.mark.asyncio
+async def test_customer_budget_is_never_authorized_as_a_product_price():
+    """RN-CNV-12 / SPEC-05 Req. 7: "300" as budget does not authorize "S/ 300" as price."""
+    uc, conv, _, _, _, _ = _search_world(
+        "Sí, hay una a S/ 300", {"q": "zapatillas", "precioMax": 300}
+    )
+
+    events = await run(uc, conv, "tengo 300 de presupuesto")
+
+    assert events[-1].message.text == "Sí, hay una a ese importe"
+
+
+@pytest.mark.asyncio
+async def test_budget_filter_echo_survives_next_to_a_tool_price():
+    tools = FakeToolExecutor({
+        "buscar_productos": ToolResult("OK", {"texto": "Nike Revolution 7: S/ 279.90"}),
+    })
+    uc, conv, _, _, _, _ = build(
+        [tool_turn("c1", "buscar_productos", {"q": "zapatillas", "precioMax": 300}),
+         reply("Con tu presupuesto de S/ 300: Nike Revolution 7 a S/ 279.90")],
+        tools=tools,
+    )
+
+    events = await run(uc, conv, "menos de 300")
+
+    assert events[-1].message.text == (
+        "Con tu presupuesto de S/ 300: Nike Revolution 7 a S/ 279.90")
+
+
+@pytest.mark.asyncio
+async def test_size_number_is_not_authorized_as_a_price():
+    uc, conv, _, _, _, _ = _search_world(
+        "La talla 42 cuesta S/ 42", {"q": "zapatillas", "talla": "42", "precioMax": 300}
+    )
+
+    events = await run(uc, conv, "talla 42 por menos de 300")
+
+    assert events[-1].message.text == "La talla 42 cuesta ese importe"
 
 
 @pytest.mark.asyncio
