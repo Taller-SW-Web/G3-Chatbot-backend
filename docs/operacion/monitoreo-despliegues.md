@@ -55,6 +55,15 @@ El script consulta primero el backend directo y, si recibe ese 403, repite la
 lectura por Kong. Así la verificación funciona antes y después de cerrar el
 acceso directo, sin exponer `/health/ready` y sin cambiar `EXEMPT_PATHS`.
 
+### `key-auth` del gateway (#364)
+
+Las rutas `/api/v1` del gateway exigen la cabecera `apikey`. Si el secreto de GitHub
+Actions `GATEWAY_API_KEY` está definido, `production_checks.py` lo envía **solo** a las
+peticiones dirigidas a `--gateway-url` (nunca al backend ni al frontend) y no lo
+registra en logs, reporte ni summary. Sin el secreto, la lectura del catálogo por Kong
+responde `401` y el check `catalog` alerta. La clave se administra según
+[`gateway-kong.md`](gateway-kong.md).
+
 ## 3. Decisión sobre `checkSuites` / *Wait for CI*
 
 **Estado del repositorio (aplicado en este cambio):**
