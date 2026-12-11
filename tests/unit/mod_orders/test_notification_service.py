@@ -198,7 +198,7 @@ async def test_contenido_fiel_al_pedido():
         assert "Visa •••• 1111" in body
         assert "Av. Larco 1234, dpto. 502" in body and "Miraflores" in body
         assert "2 días hábiles" in body
-        assert "https://g3-chatbot-frontend.vercel.app/pedidos/PED-2026-00891" in body
+        assert "https://g3-chatbot-frontend.vercel.app/pedido?pedidoId=PED-2026-00891" in body
         # RNF Privacidad: no document and no full phone number.
         assert "72458912" not in body
         assert "999888777" not in body
