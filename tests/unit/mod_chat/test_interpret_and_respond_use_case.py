@@ -544,11 +544,59 @@ async def test_blank_or_oversized_message_is_rejected(text):
 async def test_title_is_assigned_only_on_the_first_message():
     """SPEC-05 Req. 1 · Scenario: Listado (título derivado del primer mensaje, máx. 40 caracteres)."""
     uc, conv, _, _, _, _ = build([reply("uno"), reply("dos")])
-    await run(uc, conv, "Busco   zapatillas Nike para correr de menos de 350 soles")
-    assert conv.title == "Busco zapatillas Nike para correr de men" and len(conv.title) <= 40
+    await run(uc, conv, "Busco   zapatillas Nike para correr")
+    assert conv.title == "zapatillas Nike para correr"
     await run(uc, conv, "otra cosa")
-    assert conv.title == "Busco zapatillas Nike para correr de men"
-    assert derive_title("hola\n mundo") == "hola mundo"
+    assert conv.title == "zapatillas Nike para correr"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("hola, busco zapatillas adidas para correr", "zapatillas adidas para correr"),
+        ("Hola, buenas", "Nueva conversación"),
+        ("  HOLA:  buenos días!!!  necesito   zapatillas  ", "zapatillas"),
+        ("quiero comprar", "comprar"),
+        ("me gustaría, por favor, ver polos", "ver polos"),
+        ("qué tal, hey, busco chimpunes", "chimpunes"),
+        ("buenas noches, quisiera unas zapatillas", "unas zapatillas"),
+        ("zapatillas adidas para correr con amortiguación máxima", "zapatillas adidas para correr con amorti"),
+        ("", "Nueva conversación"),
+        ("...,,,", "Nueva conversación"),
+        ("holanda", "holanda"),
+        ("buscando zapatillas", "buscando zapatillas"),
+        ("[tarjeta oculta]", "[tarjeta oculta]"),
+    ],
+)
+def test_derive_title_strips_greetings_fillers_and_truncates(text, expected):
+    """SPEC-05 Req. 1 · Scenario: Título derivado de la intención del primer mensaje.
+
+    Deterministic, no LLM call, at most 40 characters and a useful fallback.
+    """
+    title = derive_title(text)
+    assert title == expected
+    assert len(title) <= 40
+
+
+@pytest.mark.asyncio
+async def test_title_falls_back_when_the_first_message_has_no_intention():
+    """SPEC-05 Req. 1 · Scenario: Primer mensaje sin contenido útil."""
+    uc, conv, _, _, _, _ = build([reply("ok")])
+    await run(uc, conv, "Hola, buenas")
+    assert conv.title == "Nueva conversación"
+
+
+@pytest.mark.asyncio
+async def test_title_never_contains_sensitive_data():
+    """SPEC-05 Req. 1 y 9 / RN-CNV-14: el título se deriva después de la redacción."""
+    from src.shared.domain.sensitive_data_filter import SensitiveDataFilter
+
+    uc, conv, _, _, _, _ = build(
+        [reply("ok")], sanitize=lambda t: SensitiveDataFilter().redactar(t).texto
+    )
+    await run(uc, conv, "hola, mi tarjeta es 4111111111111111")
+    assert conv.title == "mi tarjeta es [tarjeta oculta]"
+    assert "4111" not in conv.title
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,23 @@ llama a `agregar_al_carrito` con los atributos indicados en vez de buscar otra
 vez. Si el carrito necesita un atributo para distinguir la variante, devuelve
 el selector y el asistente pregunta solo por ese atributo (RN-CAT-16).
 
+## Título de la conversación (SPEC-05 Req. 1)
+
+`derive_title` calcula `conversation.title` a partir del primer mensaje del
+cliente, sobre el texto ya redactado por `SensitiveDataFilter` (RN-CNV-14) y
+sin llamada adicional al LLM:
+
+1. Quita saludos y muletillas de una lista cerrada al inicio (`hola`, `buenas`,
+   `buenos días`, `buenas tardes`, `buenas noches`, `hey`, `qué tal`, `quiero`,
+   `quisiera`, `busco`, `necesito`, `me gustaría`, `por favor`), incluidas sus
+   repeticiones y separadores.
+2. Recorta la puntuación de los extremos y colapsa los espacios sobrantes.
+3. Trunca a 40 caracteres.
+4. Si no queda texto útil (`"hola, buenas"`), usa `"Nueva conversación"`.
+
+El título solo se asigna si la conversación no tenía uno
+(`assign_title_if_missing`) y es el mismo texto que indexa la búsqueda.
+
 ## Superficie pública
 
 | Tipo | Archivo | Qué expone |
