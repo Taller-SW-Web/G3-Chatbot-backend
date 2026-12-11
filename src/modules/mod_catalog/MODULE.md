@@ -83,6 +83,15 @@ que el frontend no reconstruye filtros. Sin resultados, la respuesta trae
 (precio máximo, marca, categoría, precio mínimo, talla, color, ofertas o texto
 libre), usando solo marcas y categorías reales del catálogo.
 
+`GET /catalogo/productos?soloOfertas=true&pagina=1` (el grid del Home) no puede
+filtrar ofertas en G6, así que recorre hasta 5 páginas de 10 productos con un
+presupuesto de 8 s y devuelve hasta `tamanio` tarjetas validadas. `total` cuenta
+las coincidencias encontradas y `total_scope` es `catalog` si la exploración
+agotó el catálogo o `scanned_pages` si se detuvo antes (por el tope de
+`tamanio`, el presupuesto o un fallo); `partial` sigue indicando solo datos que
+no se pudieron obtener. Desde `pagina=2` se conserva la paginación de G6 por
+página.
+
 ## Pruebas
 
 - Unitarias: `tests/unit/mod_catalog/`
