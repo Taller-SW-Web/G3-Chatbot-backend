@@ -177,6 +177,10 @@ class ManageCatalogUseCase(DiscoveryMixin):
             raise self.map_module_error(exc) from exc
 
     async def _search(self, args, context, *, discover_offers=False, deadline_at=None):
+        # The Home lists offers with `pagina=1`; page turns keep the upstream
+        # pagination contract so existing clients see one G6 page per request.
+        home_offer_discovery = not discover_offers and bool(args.soloOfertas and args.pagina == 1)
+        discover_offers = discover_offers or home_offer_discovery
         conversation_id = await self._owned_conversation(context)
         memory = await self._read_memory(conversation_id)
         categories, brands = await asyncio.gather(
@@ -206,6 +210,23 @@ class ManageCatalogUseCase(DiscoveryMixin):
         siguiente = None
         if discover_offers:
             summaries, total, exhausted, pages_scanned, partial = await self._discover_offer_products(args, filters, deadline_at=deadline_at)
+            if home_offer_discovery and not summaries:
+                # Keep the empty-search UX (chips, never an empty carousel) and
+                # report the scope the bounded scan actually covered.
+                return {
+                    "code": "OK",
+                    "partial": partial,
+                    "total": 0,
+                    "total_scope": "catalog" if exhausted else "scanned_pages",
+                    "texto": (
+                        ("Resultado parcial: no pudimos obtener algunos datos; puede haber más ofertas. "
+                         if partial else "")
+                        + "No encontré productos con esos filtros."
+                        + (" La búsqueda es parcial; puede haber más ofertas." if not exhausted else "")
+                        + " Prueba quitando un filtro o buscando por categoría."
+                    ),
+                    "bloques": self._relaxation_block(args, filters, categories, brands),
+                }
             scope = "catalog" if exhausted else "scanned_pages"
             text = (f"Encontré {total} productos en oferta en el catálogo con esos filtros."
                     if exhausted else
@@ -415,7 +436,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
         if "soloOfertas" in base:
             drops.append(("soloOfertas", "Buscar sin limitar a ofertas"))
         if "q" in base:
-            drops.append(("q", "Buscar sin texto libre"))
+            drops.append(("q", "Quitar la búsqueda por texto"))
         return [
             {
                 "id": "BUSCAR_PRODUCTOS",
@@ -435,10 +456,12 @@ class ManageCatalogUseCase(DiscoveryMixin):
         return None
 
     async def _discover_offer_products(self, args, filters, *, deadline_at=None):
-        """Scan bounded pages only for chat discovery; REST retains upstream pagination.
+        """Scan bounded pages for chat discovery and the Home offer list.
 
-        At most 50 unique products, ten concurrent detail reads per page and the
-        existing per-product commercial caps. Retain only validated pages on failure.
+        REST page 1 with `soloOfertas` uses this path; page turns keep upstream
+        pagination. At most 50 unique products, ten concurrent detail reads per
+        page and the existing per-product commercial caps. Retain only validated
+        pages on failure.
         """
         summaries = []
         seen = set()

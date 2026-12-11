@@ -25,6 +25,13 @@ from tests.fakes.fake_commerce import (
 CONVERSATION_ID = uuid.uuid4()
 CUSTOMER_ID = uuid.uuid4()
 STOPWORDS = {"de", "para", "con", "el", "la", "en", "y"}
+G6_CATEGORIES = [
+    {"category_id": "cat-calzado", "name": "Calzado"},
+    {"category_id": "cat-running", "name": "Running"},
+    {"category_id": "cat-futbol", "name": "Fútbol"},
+    {"category_id": "cat-ropa", "name": "Ropa"},
+]
+G6_BRANDS = [{"brand_id": "brand-adidas", "name": "Adidas"}]
 
 
 def make_catalog(statuses=None, products=None, catalog=None, inventory=None):
@@ -303,6 +310,16 @@ class RecordingCatalog(FakeCatalogPort):
         return await super().search_products(**kwargs)
 
 
+class G6RecordingCatalog(RecordingCatalog):
+    """Fake G6 whose options are the real leaf categories and brands."""
+
+    async def list_categories(self, **kwargs):
+        return G6_CATEGORIES
+
+    async def list_brands(self, **kwargs):
+        return G6_BRANDS
+
+
 class LiteralCatalog(FakeCatalogPort):
     """Fake G6 that only matches the literal words it receives.
 
@@ -413,6 +430,49 @@ async def test_search_with_use_brand_and_max_price_finds_nike_revolution(q):
     )
     products = result["bloques"][0]["datos"]["productos"]
     assert "prod-001" in [p["product_id"] for p in products]
+
+
+@pytest.mark.asyncio
+async def test_g6_zapatillas_filters_running_by_brand_and_max_price():
+    def price(value: float) -> dict:
+        return {
+            "precio_regular": value, "precio_oferta": None, "currency": "PEN",
+            "channel_id": "CHATBOT", "valid_from": "2020-01-01T00:00:00Z",
+            "valid_until": None,
+        }
+
+    products = [
+        {"product_id": "prod-running-200", "name": "Adidas Duramo SL",
+         "categoria_id": "cat-running", "marca_id": "brand-adidas",
+         "sku_base": "ADI-DUR"},
+        {"product_id": "prod-running-400", "name": "Adidas Supernova Rise",
+         "categoria_id": "cat-running", "marca_id": "brand-adidas",
+         "sku_base": "ADI-SUP"},
+        {"product_id": "prod-futbol-200", "name": "Adidas Predator",
+         "categoria_id": "cat-futbol", "marca_id": "brand-adidas",
+         "sku_base": "ADI-PRED"},
+        {"product_id": "prod-ropa-100", "name": "Adidas Polo",
+         "categoria_id": "cat-ropa", "marca_id": "brand-adidas",
+         "sku_base": "ADI-POLO"},
+    ]
+    prices = {
+        "ADI-DUR": price(200), "ADI-SUP": price(400),
+        "ADI-PRED": price(200), "ADI-POLO": price(100),
+    }
+    catalog_port = G6RecordingCatalog(products=products, details={}, prices=prices)
+    catalog = owned_catalog(make_catalog(catalog=catalog_port))
+
+    result = await catalog.search(
+        SearchArguments(q="zapatillas", marca="Adidas", precioMax=300),
+        customer_context(),
+    )
+
+    sent = catalog_port.search_calls[0]
+    assert sent["category_id"] == "cat-running"
+    assert sent["brand_id"] == "brand-adidas"
+    assert sent["max_price"] == 300
+    products_out = result["bloques"][0]["datos"]["productos"]
+    assert [product["product_id"] for product in products_out] == ["prod-running-200"]
 
 
 @pytest.mark.asyncio
