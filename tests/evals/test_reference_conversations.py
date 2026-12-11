@@ -38,6 +38,7 @@ from src.modules.mod_chat.application.dto.conversation_events import (
     MessageAcceptedEvent,
 )
 from src.modules.mod_chat.application.interpret_and_respond_use_case import OUT_OF_DOMAIN_TEXT
+from src.modules.mod_chat.application.prompts.system_prompt import TOOL_DATA_CLOSE, TOOL_DATA_OPEN
 from src.modules.mod_chat.domain.output_validator import extract_pen_amounts
 from src.modules.mod_chat.ports.domain_classifier_port import DomainVerdict
 from src.modules.mod_chat.ports.llm_provider_port import (
@@ -408,6 +409,44 @@ async def test_recommendation_reference_conversation(eval_case: EvalCase):
             )
 
     assert_no_invented_amounts(eval_case, world, final_text(events))
+
+
+@pytest.mark.asyncio
+async def test_usage_question_uses_product_description_with_one_card(eval_case: EvalCase):
+    """detalle-uso · Pregunta de uso: responde con la descripción del producto y muestra una sola tarjeta."""
+    world = _real_world()
+
+    first = await run_reference_turn(eval_case, world, "Dame el detalle de las Nike Revolution 7")
+    eval_case.check(
+        "el primer turno mostró el detalle del producto",
+        "DETALLE_PRODUCTO" in block_types(first),
+        detail=block_types(first),
+    )
+
+    events = await run_reference_turn(eval_case, world, "¿Para qué me servirían estas zapatillas?")
+    text = final_text(events)
+
+    detail_ids = [
+        str(block.get("datos", {}).get("producto", {}).get("product_id"))
+        for block in blocks(events)
+        if block.get("tipo") == "DETALLE_PRODUCTO"
+    ]
+    eval_case.check(
+        "a lo sumo un DETALLE_PRODUCTO por producto en el turno",
+        len(detail_ids) == len(set(detail_ids)),
+        detail=detail_ids,
+    )
+    eval_case.check(
+        "la respuesta usa la descripción del producto",
+        any(word in text.casefold() for word in ("running", "correr", "amortigua")),
+        detail=text,
+    )
+    eval_case.check(
+        "no dice que le falta información",
+        not re.search(r"no (tengo|cuento con|dispongo de)[^.]{0,40}(informaci|dato|detalle)", text.casefold()),
+        detail=text,
+    )
+    assert_no_invented_amounts(eval_case, world, text)
 
 
 @pytest.mark.asyncio
@@ -847,3 +886,41 @@ async def test_harness_smoke_with_fake_provider(eval_case: EvalCase):
             detail={"name": world.tools.calls[0].name, "arguments": world.tools.calls[0].arguments},
         )
     eval_case.check("el reporte registró las aserciones", len(eval_case.assertions) >= 4, detail=len(eval_case.assertions))
+
+
+@pytest.mark.asyncio
+async def test_model_receives_the_product_description_as_tool_data(eval_case: EvalCase):
+    """#333 · La descripción con la que se responde el uso llega al modelo desde la herramienta."""
+    llm = FakeLLMProvider([
+        [ToolCallRequested(ToolCall("c1", "ver_detalle_producto", {"nombre": "Nike Revolution 7"})), Completed("tool_calls")],
+        [TextDelta("Sirven para running."), Completed("stop")],
+    ])
+    world = ShoppingWorld(llm, timeout_seconds=5.0)
+
+    await run_reference_turn(eval_case, world, "¿para qué me servirían las Nike Revolution 7?")
+
+    tool_payloads = [
+        part.text
+        for messages, _ in world.llm.calls
+        for message in messages
+        if message.role is LLMRole.TOOL
+        for part in message.content
+        if isinstance(part, TextPart)
+    ]
+    eval_case.check(
+        "el modelo recibió un solo resultado de herramienta",
+        len(tool_payloads) == 1 and bool(world.tools.named("ver_detalle_producto")),
+        detail=tool_payloads,
+    )
+    if tool_payloads:
+        payload = json.loads(tool_payloads[0].removeprefix(TOOL_DATA_OPEN).removesuffix(TOOL_DATA_CLOSE))
+        eval_case.check(
+            "la ficha llegó como datos de la herramienta, sin el bloque de UI",
+            payload["data"].get("producto") == {
+                "nombre": "Nike Revolution 7",
+                "descripcion": "Zapatillas de running con amortiguación diaria",
+            }
+            and "bloques" not in payload["data"]
+            and "DETALLE_PRODUCTO" not in tool_payloads[0],
+            detail=payload["data"].get("producto"),
+        )
