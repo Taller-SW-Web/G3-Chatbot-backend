@@ -104,3 +104,24 @@ async def test_liveness_declares_an_explicit_fake_mode_in_production(monkeypatch
 
     assert res.status_code == 200
     assert res.json()["emailMode"] == "fake"
+
+
+@pytest.mark.asyncio
+async def test_liveness_declares_the_https_api_email_mode(monkeypatch):
+    """Railway Hobby cannot open SMTP; /health must show the API transport (#356)."""
+    import src.shared.infrastructure.http.health_router as health_router
+
+    monkeypatch.setattr(
+        health_router,
+        "get_settings",
+        lambda: Settings(
+            email_mode="api",
+            email_api_key="re_live_key",
+            email_api_sender="Botleta <no-reply@botleta.pe>",
+        ),
+    )
+
+    res = await _get(_app(FakeSession()), "/health")
+
+    assert res.status_code == 200
+    assert res.json()["emailMode"] == "api"

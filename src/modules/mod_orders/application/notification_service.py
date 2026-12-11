@@ -142,7 +142,7 @@ class NotificationService:
             return SendResult(SendOutcome.FAILED, error=notification.last_error)
 
         try:
-            message = await self._build_message(order_id, notification.recipient)
+            message = await self._build_message(order_id, notification.recipient, resend_number)
         except NotificationError as exc:
             # Missing snapshot data is not transient: no retry.
             await self._notifications.cerrar_fallida(order_id, resend_number, exc.detail)
@@ -226,7 +226,9 @@ class NotificationService:
             # The outbox task stays PENDING for the worker; the purchase is not affected.
             logger.exception("Inline send of %s failed", task.payload)
 
-    async def _build_message(self, order_id: str, recipient: str) -> EmailMessage:
+    async def _build_message(
+        self, order_id: str, recipient: str, resend_number: int
+    ) -> EmailMessage:
         source = await self._sources.cargar(order_id)
         if source is None:
             raise NotificationError("RECURSO_NO_ENCONTRADO", f"order {order_id} snapshot not found")
@@ -234,7 +236,15 @@ class NotificationService:
             source, order_link=f"{self._frontend_base_url}/pedido?pedidoId={quote(order_id)}"
         )
         rendered = self._templates.render_order_confirmation(context)
-        return EmailMessage(to=recipient, subject=rendered.subject, html=rendered.html, text=rendered.text)
+        return EmailMessage(
+            to=recipient,
+            subject=rendered.subject,
+            html=rendered.html,
+            text=rendered.text,
+            # Stable per (order, resend): a retry after a timeout is deduplicated
+            # by the provider instead of delivering a second e-mail.
+            idempotency_key=f"order-confirmation-{order_id}-{resend_number}",
+        )
 
     async def _register_failure(
         self, order_id: str, resend_number: int, attempts: int, error: str
