@@ -1,8 +1,10 @@
 """Catalog use case flows (SPEC-06, SPEC-09, SPEC-10). Fakes only: no network, no database."""
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
+from src.modules.mod_catalog.adapters.fake_products import load_seed
 from src.modules.mod_catalog.application.manage_catalog_use_case import (
     CatalogError,
     ManageCatalogUseCase,
@@ -184,6 +186,35 @@ async def test_detail_by_carousel_ordinal():
     )
     assert result["bloques"][0]["tipo"] == "DETALLE_PRODUCTO"
     assert "prod-001" in result["bloques"][0]["datos"]["producto"]["product_id"]
+
+
+@pytest.mark.asyncio
+async def test_detail_adds_full_description_gallery_and_characteristics():
+    data = load_seed("product_detail.json")
+    data["description"] = " ".join(["Descripción completa del producto"] * 6)
+    catalog = owned_catalog(make_catalog())
+    catalog._catalog.get_product_detail = AsyncMock(return_value=data)
+
+    result = await catalog.detail(
+        ProductArguments(product_id="prod-001"), customer_context()
+    )
+    producto = result["bloques"][0]["datos"]["producto"]
+
+    assert producto["description"] == data["description"]
+    assert producto["short_description"] == data["description"][:90]
+    assert producto["images"] == data["images"]
+    assert producto["characteristics"] == [
+        {"nombre": "Uso", "valor": "Running"},
+        {"nombre": "Cierre", "valor": "Cordones"},
+        {"nombre": "Material", "valor": "Malla"},
+    ]
+    # The selector consumes sku/talla/color; no unconsumed variant image is published.
+    assert producto["variants"] == [
+        {"sku": "NIK-REV7-42-NEG", "talla": "42", "color": "negro"},
+        {"sku": "NIK-REV7-42-BLA", "talla": "42", "color": "blanco"},
+        {"sku": "NIK-REV7-43-NEG", "talla": "43", "color": "negro"},
+    ]
+    assert all("image" not in variant for variant in producto["variants"])
 
 
 @pytest.mark.asyncio
