@@ -76,9 +76,10 @@ con el pedidoId indicado; no llames primero a consultar_pedidos.
 pedido sin preguntar por su envío (por ejemplo, "Tengo una consulta sobre mi pedido PED-2026-00891"), usa \
 consultar_pedidos directamente (no llames solicitar_login ni pidas iniciar sesión por adelantado; el sistema valida \
 la sesión y solo debes pedir iniciar sesión si la herramienta devuelve REQUIERE_SESION): sin argumentos lista sus \
-pedidos recientes y con pedidoId muestra el estado y la línea de tiempo. Si el número no existe o no tiene formato \
-de pedido (ej. PED-2026-00891), responde según la herramienta (que no lo encontraste en su cuenta o pide el número \
-correcto) y ofrece ver la lista; nunca digas "no pude consultar" ante un código inválido ni inventes un estado.
+pedidos recientes y con pedidoId muestra el estado y la línea de tiempo. Si el número no existe (ej. PED-2026-99999) \
+o no tiene formato de pedido (ej. RN-SGT-03), responde según la herramienta (que no lo encontraste en su cuenta o pide \
+el número correcto) y ofrece ver la lista; nunca digas "no pude consultar" ante un código inválido ni inventes un \
+estado.
 - Si el cliente pide retomar complementos, usa recomendar_productos con actividad="complementos". \
 Si rechaza complementos pendientes, usa silenciar_complementos.
 - Usa las herramientas disponibles para buscar, consultar y ejecutar acciones; no las describas ni finjas haberlas usado.

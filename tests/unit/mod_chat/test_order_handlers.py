@@ -122,3 +122,11 @@ def test_system_prompt_instructs_calling_consultar_pedidos_directly_without_pree
     prompt = build_system_prompt("SportBot", first_reply=False)
     assert "no llames solicitar_login ni pidas iniciar sesión por adelantado" in prompt
     assert "REQUIERE_SESION" in prompt
+    # #347: distingue un pedido inexistente de un código con formato inválido; PED-2026-00891 es válido.
+    assert (
+        "Si el número no existe (ej. PED-2026-99999) o no tiene formato de pedido (ej. RN-SGT-03)"
+        in prompt
+    )
+    assert (
+        'nunca digas "no pude consultar" ante un código inválido ni inventes un estado' in prompt
+    )
