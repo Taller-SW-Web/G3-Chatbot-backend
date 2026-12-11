@@ -1,8 +1,10 @@
 """Catalog use case flows (SPEC-06, SPEC-09, SPEC-10). Fakes only: no network, no database."""
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
+from src.modules.mod_catalog.adapters.fake_products import load_seed
 from src.modules.mod_catalog.application.manage_catalog_use_case import (
     CatalogError,
     ManageCatalogUseCase,
@@ -23,6 +25,13 @@ from tests.fakes.fake_commerce import (
 CONVERSATION_ID = uuid.uuid4()
 CUSTOMER_ID = uuid.uuid4()
 STOPWORDS = {"de", "para", "con", "el", "la", "en", "y"}
+G6_CATEGORIES = [
+    {"category_id": "cat-calzado", "name": "Calzado"},
+    {"category_id": "cat-running", "name": "Running"},
+    {"category_id": "cat-futbol", "name": "Fútbol"},
+    {"category_id": "cat-ropa", "name": "Ropa"},
+]
+G6_BRANDS = [{"brand_id": "brand-adidas", "name": "Adidas"}]
 
 
 def make_catalog(statuses=None, products=None, catalog=None, inventory=None):
@@ -180,6 +189,35 @@ async def test_detail_by_carousel_ordinal():
 
 
 @pytest.mark.asyncio
+async def test_detail_adds_full_description_gallery_and_characteristics():
+    data = load_seed("product_detail.json")
+    data["description"] = " ".join(["Descripción completa del producto"] * 6)
+    catalog = owned_catalog(make_catalog())
+    catalog._catalog.get_product_detail = AsyncMock(return_value=data)
+
+    result = await catalog.detail(
+        ProductArguments(product_id="prod-001"), customer_context()
+    )
+    producto = result["bloques"][0]["datos"]["producto"]
+
+    assert producto["description"] == data["description"]
+    assert producto["short_description"] == data["description"][:90]
+    assert producto["images"] == data["images"]
+    assert producto["characteristics"] == [
+        {"nombre": "Uso", "valor": "Running"},
+        {"nombre": "Cierre", "valor": "Cordones"},
+        {"nombre": "Material", "valor": "Malla"},
+    ]
+    # The selector consumes sku/talla/color; no unconsumed variant image is published.
+    assert producto["variants"] == [
+        {"sku": "NIK-REV7-42-NEG", "talla": "42", "color": "negro"},
+        {"sku": "NIK-REV7-42-BLA", "talla": "42", "color": "blanco"},
+        {"sku": "NIK-REV7-43-NEG", "talla": "43", "color": "negro"},
+    ]
+    assert all("image" not in variant for variant in producto["variants"])
+
+
+@pytest.mark.asyncio
 async def test_detail_missing_product_maps_to_unavailable():
     catalog = owned_catalog(make_catalog())
     with pytest.raises(CatalogError) as error:
@@ -270,6 +308,16 @@ class RecordingCatalog(FakeCatalogPort):
     async def search_products(self, **kwargs):
         self.search_calls.append(kwargs)
         return await super().search_products(**kwargs)
+
+
+class G6RecordingCatalog(RecordingCatalog):
+    """Fake G6 whose options are the real leaf categories and brands."""
+
+    async def list_categories(self, **kwargs):
+        return G6_CATEGORIES
+
+    async def list_brands(self, **kwargs):
+        return G6_BRANDS
 
 
 class LiteralCatalog(FakeCatalogPort):
@@ -382,6 +430,49 @@ async def test_search_with_use_brand_and_max_price_finds_nike_revolution(q):
     )
     products = result["bloques"][0]["datos"]["productos"]
     assert "prod-001" in [p["product_id"] for p in products]
+
+
+@pytest.mark.asyncio
+async def test_g6_zapatillas_filters_running_by_brand_and_max_price():
+    def price(value: float) -> dict:
+        return {
+            "precio_regular": value, "precio_oferta": None, "currency": "PEN",
+            "channel_id": "CHATBOT", "valid_from": "2020-01-01T00:00:00Z",
+            "valid_until": None,
+        }
+
+    products = [
+        {"product_id": "prod-running-200", "name": "Adidas Duramo SL",
+         "categoria_id": "cat-running", "marca_id": "brand-adidas",
+         "sku_base": "ADI-DUR"},
+        {"product_id": "prod-running-400", "name": "Adidas Supernova Rise",
+         "categoria_id": "cat-running", "marca_id": "brand-adidas",
+         "sku_base": "ADI-SUP"},
+        {"product_id": "prod-futbol-200", "name": "Adidas Predator",
+         "categoria_id": "cat-futbol", "marca_id": "brand-adidas",
+         "sku_base": "ADI-PRED"},
+        {"product_id": "prod-ropa-100", "name": "Adidas Polo",
+         "categoria_id": "cat-ropa", "marca_id": "brand-adidas",
+         "sku_base": "ADI-POLO"},
+    ]
+    prices = {
+        "ADI-DUR": price(200), "ADI-SUP": price(400),
+        "ADI-PRED": price(200), "ADI-POLO": price(100),
+    }
+    catalog_port = G6RecordingCatalog(products=products, details={}, prices=prices)
+    catalog = owned_catalog(make_catalog(catalog=catalog_port))
+
+    result = await catalog.search(
+        SearchArguments(q="zapatillas", marca="Adidas", precioMax=300),
+        customer_context(),
+    )
+
+    sent = catalog_port.search_calls[0]
+    assert sent["category_id"] == "cat-running"
+    assert sent["brand_id"] == "brand-adidas"
+    assert sent["max_price"] == 300
+    products_out = result["bloques"][0]["datos"]["productos"]
+    assert [product["product_id"] for product in products_out] == ["prod-running-200"]
 
 
 @pytest.mark.asyncio
