@@ -14,9 +14,11 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from time import perf_counter
 from typing import Any
 
 from src.modules.mod_cart.application.coupon_attempts import CouponAttempts
+from src.modules.mod_cart.application.live_reads import CartLiveReads
 from src.modules.mod_cart.domain.cart_line_resolver import CartLineResolver
 from src.modules.mod_cart.domain.totals_calculator import PricedLine, TotalsCalculator
 from src.modules.mod_cart.ports.cart_repository_port import (
@@ -54,6 +56,13 @@ ANONYMOUS_TTL = timedelta(days=7)
 # request, así que el contador de intentos de cupón vive a nivel de módulo.
 _DEFAULT_COUPON_ATTEMPTS = CouponAttempts()
 _COUPON_SIN_CAMBIAR = object()
+
+
+def _first_error(results) -> BaseException | None:
+    """First failure in call order: concurrent reads keep the sequential precedence."""
+    return next(
+        (result for result in results if isinstance(result, BaseException)), None
+    )
 
 
 class CartError(Exception):
@@ -100,8 +109,9 @@ class ManageCartUseCase:
         added: list[dict] = []
         result = await self._mutate(
             caller, conversation_id, tool,
-            lambda cart: self._add_line(cart, conversation_id, sku, producto_ref,
-                                        product_id, size, color, quantity, added, name),
+            lambda cart, live: self._add_line(cart, conversation_id, sku, producto_ref,
+                                              product_id, size, color, quantity, live,
+                                              added, name),
         )
         if deliver_cross_sell and added and added[-1] and self._discovery is not None and not result.get("requiere_variante"):
             context = ExecutionContext(
@@ -124,7 +134,7 @@ class ManageCartUseCase:
                               quantity: int = 0, tool: str = "cambiar_cantidad") -> dict:
         return await self._mutate(
             caller, conversation_id, tool,
-            lambda cart: self._set_quantity(cart, item_id, item_ref, name, quantity),
+            lambda cart, live: self._set_quantity(cart, item_id, item_ref, name, quantity, live),
         )
 
     async def remove_item(self, caller, conversation_id: uuid.UUID | None, *,
@@ -132,12 +142,12 @@ class ManageCartUseCase:
                           tool: str = "quitar_del_carrito") -> dict:
         return await self._mutate(
             caller, conversation_id, tool,
-            lambda cart: self._drop_line(cart, item_id, item_ref, name),
+            lambda cart, live: self._drop_line(cart, item_id, item_ref, name),
         )
 
     async def clear(self, caller, conversation_id: uuid.UUID | None,
                     tool: str = "vaciar_carrito") -> dict:
-        async def _clear(cart):
+        async def _clear(cart, live):
             for row in await self._items.listar_por_cart(cart.id):
                 await self._items.eliminar(row.id)
             await self._carts.reset_checkout(cart.id)
@@ -148,15 +158,18 @@ class ManageCartUseCase:
         cart = await self._open_cart(caller, conversation_id, create=False)
         if cart is None:
             return self._empty_cart_view()
+        live = CartLiveReads()
+        started = perf_counter()
         # `_cart_view` persists the promotion evaluation and the prices it used.
         # A read request has no other commit point, so without this commit the
         # checkout would later read an older snapshot than the one the customer saw.
         try:
-            result = await self._cart_view(cart, conversation_id)
+            result = await self._cart_view(cart, conversation_id, live)
             await self._uow.commit()
         except BaseException:
             await self._uow.rollback()
             raise
+        self._log_timing("ver_carrito", started)
         return result
 
     async def apply_coupon(
@@ -211,8 +224,9 @@ class ManageCartUseCase:
             raise CartError("CUPON_INVALIDO", "El cupón no es válido.", {"motivo": motivo})
         await self._coupon_attempts.clear(customer_id)
         await self._carts.set_coupon(cart.id, codigo)
+        live = CartLiveReads()
         try:
-            view = await self._cart_view(cart, conversation_id, coupon_code=codigo)
+            view = await self._cart_view(cart, conversation_id, live, coupon_code=codigo)
             await self._uow.commit()
         except BaseException:
             await self._uow.rollback()
@@ -236,8 +250,9 @@ class ManageCartUseCase:
         if cart is None:
             raise CartError("RECURSO_NO_ENCONTRADO", "cart not found")
         await self._carts.set_coupon(cart.id, None)
+        live = CartLiveReads()
         try:
-            view = await self._cart_view(cart, conversation_id, coupon_code=None)
+            view = await self._cart_view(cart, conversation_id, live, coupon_code=None)
             await self._uow.commit()
         except BaseException:
             await self._uow.rollback()
@@ -293,7 +308,7 @@ class ManageCartUseCase:
         makes that snapshot visible to the next checkout attempt.
         """
         try:
-            view = await self._cart_view(cart, None, touch=False)
+            view = await self._cart_view(cart, None, CartLiveReads(), touch=False)
             await self._uow.commit()
         except BaseException:
             await self._uow.rollback()
@@ -313,16 +328,21 @@ class ManageCartUseCase:
 
     async def _mutate(self, caller, conversation_id, tool, operation) -> dict:
         attempts = 0
+        # One memo per operation (never per instance): the checkout and the
+        # expiry worker reuse this use case across requests (issue #328).
+        live = CartLiveReads()
+        started = perf_counter()
         while True:
             attempts += 1
             try:
                 cart = await self._open_cart(caller, conversation_id, create=True)
-                texto = await operation(cart)
-                view = await self._cart_view(cart, conversation_id, touch=False)
+                texto = await operation(cart, live)
+                view = await self._cart_view(cart, conversation_id, live, touch=False)
                 if conversation_id is not None:
                     await self._audit(conversation_id, tool, view["code"], texto)
                 await self._uow.commit()
                 view["texto"] = self._with_summary(texto, view)
+                self._log_timing(tool, started)
                 return view
             except StaleCartError as exc:
                 await self._uow.rollback()
@@ -365,7 +385,7 @@ class ManageCartUseCase:
         return f"{texto} Tu carrito: {len(lineas)} productos · S/ {datos.get('total', 0):.2f}"
 
     async def _add_line(self, cart, conversation_id, sku, producto_ref,
-                        product_id, size, color, quantity, added=None, name=None) -> str:
+                        product_id, size, color, quantity, live, added=None, name=None) -> str:
         resolved = await self._resolve_sku(
             cart, conversation_id, sku, producto_ref, product_id, size, color, name
         )
@@ -392,11 +412,10 @@ class ManageCartUseCase:
             raise CartError(
                 "LIMITE_CANTIDAD", "Tu carrito llegó al máximo de 20 productos distintos"
             )
-        warning = await self._check_can_sell(sku_value, current + quantity)
-        captured_price: list[dict] = []
-        price = await self._live_price(sku_value, captured_price)
-        if conversation_id is not None and captured_price:
-            projection = price_projection(captured_price[0])
+        warning, price = await self._sell_checks(sku_value, current + quantity, live)
+        price_row = live.price(sku_value)
+        if conversation_id is not None and price_row is not None:
+            projection = price_projection(price_row)
             memory = await self._memory(conversation_id)
             snapshots = dict(memory.get("cartOfferPrices", {}))
             if projection["offer_price"] is not None:
@@ -426,16 +445,16 @@ class ManageCartUseCase:
         suffix = f"{prefijo}{self._variant_suffix(variant)}"
         return f"{suffix} {warning}" if warning else suffix
 
-    async def _set_quantity(self, cart, item_id, item_ref, name, quantity) -> str:
+    async def _set_quantity(self, cart, item_id, item_ref, name, quantity, live) -> str:
         row = await self._resolve_line(cart, item_id, item_ref, name)
         if quantity == 0:
             await self._items.eliminar(row.id)
             return f"Quité {row.name} del carrito."
         if not 1 <= quantity <= MAX_PER_LINE:
             raise CartError("LIMITE_CANTIDAD", "El máximo por producto es 10 unidades")
-        warning = await self._check_can_sell(row.sku, quantity)
+        warning, price = await self._sell_checks(row.sku, quantity, live)
         await self._items.set_quantity(
-            row.id, quantity=quantity, unit_price_ref=float(await self._live_price(row.sku))
+            row.id, quantity=quantity, unit_price_ref=float(price)
         )
         message = f"Cambié {row.name} a {quantity}."
         return f"{message} {warning}" if warning else message
@@ -465,7 +484,8 @@ class ManageCartUseCase:
         }
 
     async def _cart_view(
-        self, cart, conversation_id, *, touch=True, coupon_code=_COUPON_SIN_CAMBIAR
+        self, cart, conversation_id, live: CartLiveReads, *, touch=True,
+        coupon_code=_COUPON_SIN_CAMBIAR,
     ) -> dict:
         rows = await self._items.listar_por_cart(cart.id)
         if not rows:
@@ -473,8 +493,8 @@ class ManageCartUseCase:
         skus = [row.sku for row in rows]
         price_rows: dict = {}
         prices, (availability, availability_degraded) = await asyncio.gather(
-            self._prices_map(skus, price_rows),
-            self._availability_map(skus),
+            self._prices_map(skus, live, price_rows),
+            self._availability_map(skus, live),
         )
         priced: list[PricedLine] = []
         unavailable_reasons: dict[str, str] = {}
@@ -843,13 +863,24 @@ class ManageCartUseCase:
             return {}
         return await self._conversation_context.get_context(conversation_id)
 
-    async def _check_can_sell(self, sku: str, total: int) -> str | None:
-        """Reject a non-sellable SKU; return the warning to append when it is accepted."""
+    async def _check_can_sell(self, sku: str, total: int, live: CartLiveReads) -> str | None:
+        """Reject a non-sellable SKU; return the warning to append when it is accepted.
+
+        The commercial status and the quantity verdict are independent reads, so
+        they run together (SPEC-10 Req. 1, issue #328). The status keeps
+        precedence when both fail, exactly as the previous sequential version.
+        """
         try:
-            rows = await self._inventory.get_availability([sku])
-            verdicts = await self._inventory.verify_quantities(
-                [{"sku": sku, "quantity": total}]
+            availability, verdicts = await asyncio.gather(
+                self._availability_rows([sku], live),
+                self._inventory.verify_quantities(
+                    [{"sku": sku, "quantity": total}]
+                ),
+                return_exceptions=True,
             )
+            error = _first_error((availability, verdicts))
+            if error is not None:
+                raise error
         except Exception as exc:
             module, status, code = failure_summary(exc, default_module="products")
             logger.warning(
@@ -860,7 +891,7 @@ class ManageCartUseCase:
                 correlation_id_var.get(),
             )
             raise
-        match = next((row for row in rows if row.get("sku") == sku), None)
+        match = next((row for row in availability if row.get("sku") == sku), None)
         projection = self._stock.check_row(match)
         if not projection.ok:
             raise CartError(projection.code, f"sku {sku} is not sellable")
@@ -870,28 +901,63 @@ class ManageCartUseCase:
             raise CartError(quantity.code, f"sku {sku} lacks stock for {total}")
         return quantity.message or projection.message
 
-    async def _live_price(self, sku: str, captured=None) -> Decimal:
+    async def _sell_checks(
+        self, sku: str, total: int, live: CartLiveReads
+    ) -> tuple[str | None, Decimal]:
+        """Stock validation and live price for one line, read concurrently.
+
+        RN-CAR-01 (reject before adding) keeps its precedence: the stock answer
+        is raised before a price failure even though both reads were issued.
+        """
+        warning, price = await asyncio.gather(
+            self._check_can_sell(sku, total, live),
+            self._live_price(sku, live),
+            return_exceptions=True,
+        )
+        if isinstance(warning, BaseException):
+            raise warning
+        if isinstance(price, BaseException):
+            raise price
+        return warning, price
+
+    async def _live_price(self, sku: str, live: CartLiveReads) -> Decimal:
         # SPEC-11 Req. 3: the subtotal is the *regular* price x quantity;
         # promotions add the discount through the single evaluation.
+        row = live.price(sku)
+        if row is None:
+            try:
+                fetched = await self._catalog.get_price(sku)
+            except Exception as exc:
+                raise self._map_module_error(exc, inactive=True) from exc
+            try:
+                price_projection(fetched)  # Validate currency/validity before reusing it.
+            except ValueError as exc:
+                raise self._map_module_error(exc) from exc
+            row = live.remember_price(sku, fetched)
         try:
-            row = await self._catalog.get_price(sku)
-        except Exception as exc:
-            raise self._map_module_error(exc, inactive=True) from exc
-        try:
-            price_projection(row)  # Validate currency/validity even though subtotal uses regular.
             regular = amount(row.get("precio_regular"))
         except ValueError as exc:
             raise self._map_module_error(exc) from exc
         if regular is None:
             raise CartError("PRODUCTO_NO_DISPONIBLE", "Precio no disponible")
-        if captured is not None:
-            captured.append(row)
         return regular
 
-    async def _availability_map(self, skus: list[str]) -> tuple[dict[str, Any], bool]:
+    async def _availability_rows(
+        self, skus: list[str], live: CartLiveReads
+    ) -> list[dict[str, Any]]:
+        """Live availability rows for `skus`, reusing this operation's answers."""
+        pending = live.missing_availability(skus)
+        if pending:
+            rows = await self._inventory.get_availability(pending)
+            live.remember_availability(rows)
+        return live.availability_rows(skus)
+
+    async def _availability_map(
+        self, skus: list[str], live: CartLiveReads
+    ) -> tuple[dict[str, Any], bool]:
         """Batch-revalidate SKU availability in one call (no N+1, SPEC-11, #247)."""
         try:
-            rows = await self._inventory.get_availability(skus)
+            rows = await self._availability_rows(skus, live)
         except Exception as exc:
             module, status, code = failure_summary(exc, default_module="products")
             logger.warning(
@@ -904,20 +970,37 @@ class ManageCartUseCase:
             return {}, True
         return self._stock.check_bulk(rows, requested=skus), False
 
-    async def _prices_map(self, skus: list[str], captured=None) -> dict[str, Decimal]:
-        try:
-            rows = await self._catalog.get_prices(skus)
-        except Exception as exc:
-            raise self._map_module_error(exc) from exc
-        try:
+    async def _prices_map(
+        self, skus: list[str], live: CartLiveReads, captured=None
+    ) -> dict[str, Decimal]:
+        pending = live.missing_prices(skus)
+        if pending:
+            try:
+                rows = await self._catalog.get_prices(pending)
+            except Exception as exc:
+                raise self._map_module_error(exc) from exc
+            try:
+                for row in rows:
+                    price_projection(row)
+            except ValueError as exc:
+                raise self._map_module_error(exc) from exc
             for row in rows:
-                price_projection(row)
-                if captured is not None:
-                    captured[str(row["sku"])] = row
-            return {str(row["sku"]): amount(row["precio_regular"])
-                    for row in rows if row.get("precio_regular") is not None}
-        except ValueError as exc:
-            raise self._map_module_error(exc) from exc
+                live.remember_price(str(row["sku"]), row)
+        prices: dict[str, Decimal] = {}
+        for sku in skus:
+            row = live.price(sku)
+            if row is None:
+                continue
+            try:
+                value = amount(row.get("precio_regular"))
+            except ValueError as exc:
+                raise self._map_module_error(exc) from exc
+            key = str(row.get("sku") or sku)
+            if captured is not None:
+                captured[key] = row
+            if value is not None:
+                prices[key] = value
+        return prices
 
     async def _evaluate(
         self, cart, rows, *, coupon_code=_COUPON_SIN_CAMBIAR
@@ -973,6 +1056,21 @@ class ManageCartUseCase:
     async def _audit(self, conversation_id, tool: str, code: str, texto: str) -> None:
         await self._conversation_context.add_tool_audit(
             conversation_id, tool=tool, code=code, text=texto
+        )
+
+    @staticmethod
+    def _log_timing(tool: str, started: float) -> None:
+        """One line per operation with its elapsed time (issue #328).
+
+        The HTTP layer already exposes duration by route (`GET /metrics`); this
+        line ties it to the cart operation and its correlation id, which is what
+        a latency report needs. It never logs payloads, SKUs or personal data.
+        """
+        logger.info(
+            "cart operation=%s completed_ms=%.0f correlation_id=%s",
+            tool,
+            (perf_counter() - started) * 1000,
+            correlation_id_var.get(),
         )
 
     async def _touch(self, conversation_id) -> None:
