@@ -67,6 +67,7 @@ from src.shared.domain.request_context import correlation_id_var
 logger = logging.getLogger(__name__)
 
 CONTEXT_MESSAGES = 12  # ADR-0005: summary + last 12 messages
+MAX_GUARDRAIL_IMAGES = 6  # SPEC-23: same per-turn cap the turn context uses, never a longer classifier payload
 MAX_ITERATIONS = 5  # ADR-0005: LLM calls per customer message
 MAX_VALIDATION_FAILURES = 1  # SPEC-05 Req. 6: invalid tool arguments get at most 1 retry
 TITLE_MAX_CHARS = 40  # SPEC-05 Req. 1 (matches ck_conversation_title_length)
@@ -143,11 +144,13 @@ class InterpretAndRespondUseCase:
         degraded_mode: DegradedMode | None = None,
         attachments=None,
         domain_classifier: DomainClassifier | None = None,
+        domain_classifier_timeout_seconds: float = 3.0,
     ):
         """`sanitize_text` redacts sensitive data (SPEC-05 Req. 9) before persistence or prompting.
 
         The production container supplies SensitiveDataFilter. The identity default keeps direct
         constructions explicit and convenient for tests and adapters that do not use the container.
+        `domain_classifier_timeout_seconds` is the guardrail's own budget, independent of `llm_timeout_seconds`.
         """
         self._conversations = conversations
         self._messages = messages
@@ -162,6 +165,7 @@ class InterpretAndRespondUseCase:
         self._degraded_mode = degraded_mode or DegradedMode()
         self._attachments = attachments
         self._domain_classifier = domain_classifier
+        self._classifier_timeout = domain_classifier_timeout_seconds
 
     @staticmethod
     def _supports_otp_kwarg(fn: Callable[..., str]) -> bool:
@@ -504,8 +508,11 @@ class InterpretAndRespondUseCase:
     ) -> bool:
         """Domain guardrail for turns whose context carries images (#327).
 
-        Judges the current customer text with every image the model would see. Fails open: a classifier error,
-        timeout or unusable output logs a warning and lets the normal turn (hardened prompt) run.
+        Judges the current customer text with the most recent images the model would see, capped at
+        `MAX_GUARDRAIL_IMAGES` per turn (SPEC-23). The classifier has its own budget
+        (`DOMAIN_CLASSIFIER_TIMEOUT_SECONDS`), so it never spends the main turn's `llm_timeout_seconds`.
+        Fails open: a classifier error, timeout or unusable output logs a warning and lets the normal turn
+        (hardened prompt) run.
         """
         if self._domain_classifier is None:
             return False
@@ -514,7 +521,8 @@ class InterpretAndRespondUseCase:
             return False
         try:
             verdict = await asyncio.wait_for(
-                self._domain_classifier.classify(customer_text, ordered), self._timeout
+                self._domain_classifier.classify(customer_text, ordered[-MAX_GUARDRAIL_IMAGES:]),
+                self._classifier_timeout,
             )
         except Exception as exc:  # fail open, never surface a classifier failure to the customer
             logger.warning(
