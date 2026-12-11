@@ -54,6 +54,7 @@ from tests.evals.harness import (
     ToolCallRecord,
     assert_no_amounts,
     assert_no_invented_amounts,
+    assert_no_placeholders,
     block_types,
     final_text,
     run_reference_turn,
@@ -148,6 +149,28 @@ async def test_search_reference_conversation(eval_case: EvalCase):
             eval_case.check("el carrusel tiene productos", bool(products), detail=len(products))
 
     assert_no_invented_amounts(eval_case, world, final_text(events))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phrasing", [
+    "tienes alguna zapatilla de menos de 300 soles?",
+    "zapatillas hasta S/ 300",
+    "zapatillas por debajo de 300",
+])
+async def test_customer_maximum_price_becomes_a_price_filter(eval_case: EvalCase, phrasing: str):
+    """busqueda-filtrado · Precio máximo: el tope del cliente viaja como precioMax y la respuesta no muestra marcadores."""
+    world = _real_world()
+
+    events = await run_reference_turn(eval_case, world, phrasing)
+
+    calls = _successful(world, "buscar_productos")
+    eval_case.check("llamó a buscar_productos", bool(calls), detail=world.tools.names)
+    eval_case.check(
+        "el tope viaja como precioMax=300",
+        any(_number(call.arguments.get("precioMax")) == 300.0 for call in calls),
+        detail=[call.arguments for call in calls],
+    )
+    assert_no_placeholders(eval_case, final_text(events))
 
 
 @pytest.mark.asyncio
