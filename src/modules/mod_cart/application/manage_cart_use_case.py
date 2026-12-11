@@ -376,13 +376,7 @@ class ManageCartUseCase:
         sku_value, detail, variant = resolved
         if sku_value is None:
             if isinstance(variant, dict) and variant.get("faltantes"):
-                raise CartError(
-                    "VARIANTE_REQUERIDA",
-                    f"¿En qué {' y '.join(variant['faltantes'])} lo buscas?",
-                    {"product_id": detail.get("product_id"),
-                     "faltantes": variant["faltantes"],
-                     "seleccion": variant.get("seleccion", {})},
-                )
+                raise self._variant_required_error(detail, variant)
             raise CartError(
                 "PRODUCTO_NO_DISPONIBLE", "could not resolve a sellable SKU"
             )
@@ -418,7 +412,7 @@ class ManageCartUseCase:
                 sku=sku_value,
                 name=str(detail.get("name") or sku_value),
                 variant_description=self._variant_label(variant),
-                image_url=(detail.get("images") or [None])[0],
+                image_url=self._main_image(detail),
                 quantity=quantity,
                 unit_price_ref=float(price),
             )
@@ -989,6 +983,40 @@ class ManageCartUseCase:
                 "cart conversation touch failed correlation_id=%s",
                 correlation_id_var.get(),
             )
+
+    @staticmethod
+    def _main_image(detail: dict[str, Any]) -> str | None:
+        images = detail.get("images")
+        if not images or isinstance(images, (str, bytes)):
+            return None
+        first = next(iter(images), None)
+        return first.strip() or None if isinstance(first, str) else None
+
+    @classmethod
+    def _variant_required_error(
+        cls, detail: dict[str, Any], variant: dict[str, Any]
+    ) -> CartError:
+        """Build the VARIANTE_REQUERIDA error with product identity for the selector."""
+        raw_name = detail.get("name")
+        product_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        faltantes = variant["faltantes"]
+        missing = " y ".join(faltantes)
+        prompt = (
+            f"{product_name}: ¿en qué {missing} lo buscas?"
+            if product_name
+            else f"¿En qué {missing} lo buscas?"
+        )
+        return CartError(
+            "VARIANTE_REQUERIDA",
+            prompt,
+            {
+                "product_id": detail.get("product_id"),
+                "name": product_name or None,
+                "image": cls._main_image(detail),
+                "faltantes": faltantes,
+                "seleccion": variant.get("seleccion", {}),
+            },
+        )
 
     @staticmethod
     def _variant_label(variant: dict | None) -> str | None:
