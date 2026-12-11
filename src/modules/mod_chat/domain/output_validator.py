@@ -29,6 +29,21 @@ _DISCOUNT_BEFORE = re.compile(
     r"(?:\s+(?:de|del|es|hasta|ahora|solo|por)){0,3}\s*[:=]?\s*$",
     re.IGNORECASE,
 )
+# A customer's budget is not a product price: its echo is quotable only next to a
+# filter phrase (RN-CNV-12, SPEC-05 Req. 7). Keep these regexes anchored to the amount.
+_FILTER_BEFORE = re.compile(
+    r"\b(?:por\s+debajo\s+de|debajo\s+de|por\s+menos\s+de|menos\s+de|no\s+m[aá]s\s+de|"
+    r"m[aá]s\s+de|hasta|desde|como\s+m[aá]ximo|a\s+lo\s+sumo|"
+    r"presupuesto(?:\s+(?:es|de|del|m[aá]ximo|m[aá]x\.?)){0,2}|tope(?:\s+de)?|"
+    r"l[ií]mite(?:\s+de)?)"
+    r"\s*[:=]?\s*(?:S/\s*\.?|PEN)?\s*$",
+    re.IGNORECASE,
+)
+_FILTER_AFTER = re.compile(
+    r"^\s*(?:(?:nuevos\s+)?soles\s+)?(?:como\s+m[aá]ximo|como\s+presupuesto|"
+    r"de\s+presupuesto|de\s+tope|de\s+l[ií]mite)\b",
+    re.IGNORECASE,
+)
 
 # Neutral wording: the customer never sees brackets or internal markers (RN-CNV-12, issue #326).
 UNVERIFIED_AMOUNT = "ese importe"
@@ -102,13 +117,24 @@ def extract_pen_amounts(texto: str) -> set[Decimal]:
 
 
 def extract_numbers(texto: str) -> set[Decimal]:
-    """Every number a customer wrote, with or without currency ("300", "300.00", "S/ 300")."""
+    """Every number a customer wrote, with or without currency ("300", "300.00", "S/ 300").
+
+    Customer evidence only: it proves the user said a number, never that a price is real.
+    """
     numbers: set[Decimal] = set()
     for match in re.finditer(_NUMBER, texto):
         value = _decimal(match[0])
         if value is not None:
             numbers.add(abs(value))
     return numbers
+
+
+def _is_filter_echo(match: re.Match[str]) -> bool:
+    """True when the amount sits next to a budget/filter phrase ("menos de S/ 300")."""
+    return bool(
+        _FILTER_BEFORE.search(match.string[: match.start()])
+        or _FILTER_AFTER.match(match.string[match.end():])
+    )
 
 
 class OutputValidator:
@@ -122,14 +148,20 @@ class OutputValidator:
     def validar(
         self, texto: str, *, montos: Iterable[Decimal],
         porcentajes: Iterable[Decimal] = (),
+        montos_filtro: Iterable[Decimal] = (),
     ) -> ValidatedOutput:
         """El caso de uso extrae valores autorizados de resultados de tools.
 
         No aceptar listas generadas por el LLM. La salida sustituye menciones
         no respaldadas; el orquestador la publica en fin. Los bloques conservan
         los datos comerciales verídicos. No prueba la asociación producto/precio.
+
+        `montos_filtro` son presupuestos que el cliente dijo y una tool aplicó como
+        filtro: solo se aceptan como eco de ese filtro ("menos de S/ 300"), nunca
+        como precio de producto (RN-CNV-12, SPEC-05 Req. 7).
         """
         montos_validos, porcentajes_validos = set(montos), set(porcentajes)
+        montos_filtro_validos = set(montos_filtro)
         corregido = False
 
         def importe(match: re.Match[str]) -> str:
@@ -141,6 +173,9 @@ class OutputValidator:
                 corregido = True
                 return UNVERIFIED_AMOUNT
             if valor in montos_validos:
+                return match[0]
+            # The customer's budget may be echoed as a filter, never as a product price.
+            if valor in montos_filtro_validos and _is_filter_echo(match):
                 return match[0]
             corregido = True
             return UNVERIFIED_AMOUNT

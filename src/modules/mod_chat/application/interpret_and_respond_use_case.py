@@ -604,10 +604,12 @@ class InterpretAndRespondUseCase:
     ) -> "_Persisted":
         # The final stored reply is authoritative over streamed token fragments. Only successful
         # tool results can authorize commercial amounts; values from the LLM are never evidence.
+        # Customer budgets travel apart: they are quotable only as a filter echo.
         text = self._output_validator.validar(
             text,
             montos=turn.authorized_amounts,
             porcentajes=turn.authorized_percentages,
+            montos_filtro=turn.customer_filter_amounts,
         ).texto
         recommendation_rows = [row for item in blocks if item.get("tipo") == "CARRUSEL_PRODUCTOS"
                                and item.get("datos", {}).get("variant") == "recomendacion"
@@ -645,23 +647,27 @@ class _Turn:
         self.authorized_amounts: set[Decimal] = set()
         self.authorized_percentages: set[Decimal] = set()
         self.customer_numbers: set[Decimal] = set()
+        # Customer budgets a tool actually applied as a filter. Never merged into
+        # `authorized_amounts`: the validator only quotes them inside a filter phrase.
+        self.customer_filter_amounts: set[Decimal] = set()
 
     def set_customer_text(self, text: str) -> None:
         """Numbers the customer wrote in the current message; scoped to this turn."""
         self.customer_numbers = extract_numbers(text)
 
     def authorize_filter_arguments(self, arguments: Mapping[str, Any]) -> None:
-        """A price filter of a successful tool call is quotable only if the customer said it.
+        """A price filter of a successful tool call is quotable only as a filter echo.
 
         Double check (RN-CNV-12): the argument comes from the model, so it is evidence only
-        when the same number appears in the customer's current message.
+        when the same number appears in the customer's current message. Even then it stays
+        out of `authorized_amounts`: a budget is not a product price (SPEC-05 Req. 7).
         """
         for key, value in arguments.items():
             if re.sub(r"(?<!^)(?=[A-Z])", "_", str(key)).casefold() not in _PRICE_FILTER_KEYS:
                 continue
             number = _as_decimal(value)
             if number is not None and number in self.customer_numbers:
-                self.authorized_amounts.add(number)
+                self.customer_filter_amounts.add(number)
 
     def add_block(self, block: dict[str, Any]) -> None:
         """Keep one CARRITO block per turn: the latest tool result replaces earlier snapshots."""
