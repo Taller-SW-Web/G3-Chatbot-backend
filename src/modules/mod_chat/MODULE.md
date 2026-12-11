@@ -126,9 +126,15 @@ la base de datos (#255).
   `CERRAR_SESION`, `NUEVO_CHAT`, `BUSCAR_CHATS`); no crean checkout, no tocan
   cookies y no crean conversaciones.
 - `consultar_pedidos` aplica D7: sin `pedidoId` ni `estado`, solo muestra
-  `ESTADO_PEDIDO` si hay exactamente un pedido no finalizado.
+  `ESTADO_PEDIDO` si hay exactamente un pedido no finalizado. Antes de llamar
+  a Ventas valida la forma del `pedidoId` (`PED-AAAA-ALNUM` o UUID): si no
+  coincide, pide el número correcto con "Ver mis pedidos" sin llamar a Ventas;
+  un `400`/`422` de Ventas también se trata como formato inválido (reprompt),
+  no como "no encontrado".
 - `consultar_seguimiento` añade `datos.seguimiento` (lista blanca de Despacho)
-  junto a `datos.hitos` de Ventas.
+  junto a `datos.hitos` de Ventas y aplica la misma validación de forma del
+  `pedidoId`. Un `403`/`404` o un pedido ajeno (`RECURSO_NO_ENCONTRADO`) se
+  responde como RN-SGT-03.
 
 ## Dependencias externas
 
