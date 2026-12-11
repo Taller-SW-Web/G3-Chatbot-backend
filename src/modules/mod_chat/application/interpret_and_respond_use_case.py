@@ -128,6 +128,29 @@ _PERCENT_EVIDENCE_KEYS = frozenset({
 })
 
 _WHITESPACE = re.compile(r"\s+")
+CONVERSATION_TITLE_FALLBACK = "Nueva conversación"
+
+# SPEC-05 Req. 1 / RN-CNV-01: closed list of greetings and fillers removed from the start of the title.
+# Longest phrases come first so "buenas tardes" wins over "buenas". `(?!\w)` keeps "holanda" and
+# "buscando" untouched because the filler must end at a word boundary.
+_TITLE_FILLERS = (
+    r"buenos\s+d[ií]as",
+    r"buenas\s+tardes",
+    r"buenas\s+noches",
+    r"me\s+gustar[ií]a",
+    r"qu[eé]\s+tal",
+    r"por\s+favor",
+    "hola",
+    "buenas",
+    "hey",
+    "quiero",
+    "quisiera",
+    "busco",
+    "necesito",
+)
+_TITLE_FILLER = re.compile(rf"^(?:{'|'.join(_TITLE_FILLERS)})(?!\w)[\s,:;.!?…—–-]*", re.IGNORECASE)
+# Edge punctuation only: square brackets stay so redaction placeholders like "[tarjeta oculta]" survive.
+_TITLE_EDGE_PUNCTUATION = re.compile(r"^[\s.,;:!?¡¿…—–\-'\"«»]+|[\s.,;:!?¡¿…—–\-'\"«»]+$")
 
 
 class InvalidMessageError(ValueError):
@@ -135,8 +158,23 @@ class InvalidMessageError(ValueError):
 
 
 def derive_title(text: str) -> str:
-    """Title of a conversation: the first customer message, whitespace collapsed, at most 40 characters."""
-    return _WHITESPACE.sub(" ", text).strip()[:TITLE_MAX_CHARS].rstrip()
+    """Title of a conversation derived from the customer's intention (SPEC-05 Req. 1, RN-CNV-01).
+
+    Deterministic and LLM-free: it receives the text already redacted by `SensitiveDataFilter`
+    (RN-CNV-14), drops leading greetings/fillers with their separators, trims edge punctuation,
+    collapses whitespace, truncates to `TITLE_MAX_CHARS` and falls back to "Nueva conversación"
+    when nothing useful remains.
+    """
+    title = _WHITESPACE.sub(" ", text).strip()
+    while title:
+        title = _TITLE_EDGE_PUNCTUATION.sub("", title).strip()
+        filler = _TITLE_FILLER.match(title)
+        if filler is None:
+            break
+        title = title[filler.end():]
+    if not title:
+        return CONVERSATION_TITLE_FALLBACK
+    return title[:TITLE_MAX_CHARS].rstrip()
 
 
 class InterpretAndRespondUseCase:
