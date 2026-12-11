@@ -118,6 +118,29 @@ async def test_variant_hint_pages_do_not_offer_a_payload_that_drops_it():
 
 
 @pytest.mark.asyncio
+async def test_empty_results_name_the_removed_text_query_without_dropping_other_filters():
+    catalog = owned_catalog(make_catalog(products=[]))
+
+    query_only = await catalog.search(
+        SearchArguments(q="orbital unicorn"), customer_context(),
+    )
+    query_action = query_only["bloques"][0]["datos"]["acciones"][0]
+    assert query_action["etiqueta"] == "Quitar la búsqueda por texto"
+    assert query_action["payload"] == {}
+
+    query_with_filter = await catalog.search(
+        SearchArguments(q="orbital unicorn", precioMin=100), customer_context(),
+    )
+    actions = query_with_filter["bloques"][0]["datos"]["acciones"]
+    assert [action["etiqueta"] for action in actions] == [
+        "Buscar sin precio mínimo",
+        "Quitar la búsqueda por texto",
+    ]
+    assert actions[0]["payload"] == {"q": "orbital unicorn"}
+    assert actions[1]["payload"] == {"precioMin": 100.0}
+
+
+@pytest.mark.asyncio
 async def test_empty_results_suggest_up_to_three_normalized_relaxations():
     catalog = owned_catalog(make_catalog(products=[]))
 

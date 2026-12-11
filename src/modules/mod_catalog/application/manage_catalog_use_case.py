@@ -432,7 +432,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
         if "soloOfertas" in base:
             drops.append(("soloOfertas", "Buscar sin limitar a ofertas"))
         if "q" in base:
-            drops.append(("q", "Buscar sin texto libre"))
+            drops.append(("q", "Quitar la búsqueda por texto"))
         return [
             {
                 "id": "BUSCAR_PRODUCTOS",
