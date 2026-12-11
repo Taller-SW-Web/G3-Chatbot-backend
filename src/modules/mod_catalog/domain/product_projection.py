@@ -1,4 +1,5 @@
 """Translate G6 commercial attributes into the internal product vocabulary."""
+from typing import Any
 
 
 def _attribute_value(value):
@@ -6,6 +7,89 @@ def _attribute_value(value):
     if isinstance(value, dict):
         value = value.get("nombre")
     return value.strip() or None if isinstance(value, str) else None
+
+
+def _dict_rows(value: Any) -> list[dict]:
+    """Contract arrays are lists of objects; anything else is ignored."""
+    if not isinstance(value, list):
+        return []
+    return [row for row in value if isinstance(row, dict)]
+
+
+def _attribute_rows(data: dict, *, include_identifying: bool) -> list[dict]:
+    """`Atributo` rows: product attributes first, then the requested variant level.
+
+    Identifying attributes name the variant (talla/color) and stay in the
+    selector; they only contribute names when a product attribute carries a
+    bare `valor_id` reference. Non-identifying attributes are characteristics.
+    """
+    rows = _dict_rows(data.get("attributes"))
+    keys = (
+        ("identifying_attributes", "non_identifying_attributes")
+        if include_identifying
+        else ("non_identifying_attributes",)
+    )
+    for variant in _dict_rows(data.get("variants")):
+        for key in keys:
+            rows.extend(_dict_rows(variant.get(key)))
+    return rows
+
+
+def _attribute_value_id(row: dict) -> str | None:
+    value = row.get("valor")
+    if isinstance(value, dict) and value.get("valor_id") is not None:
+        return str(value["valor_id"])
+    value_id = row.get("valor_id")
+    return str(value_id) if value_id is not None else None
+
+
+def _attribute_value_name(row: dict) -> str | None:
+    value = row.get("valor")
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        name = value.get("nombre")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return None
+
+
+def detail_characteristics(data: dict) -> list[dict[str, str]]:
+    """Resolved `{nombre, valor}` pairs for the product detail (SPEC-09).
+
+    G6 sends `Atributo.valor` as a string, as `{"nombre": ...}` or as a bare
+    `{"valor_id": ...}` reference. References are named from any attribute in
+    the same payload (product attributes and variant identifying or
+    non-identifying attributes). An unresolved or empty value is skipped: a
+    characteristic without a name is never published.
+    """
+    names_by_value_id: dict[str, str] = {}
+    for row in _attribute_rows(data, include_identifying=True):
+        value_id = _attribute_value_id(row)
+        name = _attribute_value_name(row)
+        if value_id is not None and name is not None:
+            names_by_value_id.setdefault(value_id, name)
+
+    def resolved_value(row: dict) -> str | None:
+        name = _attribute_value_name(row)
+        if name is not None:
+            return name
+        value_id = _attribute_value_id(row)
+        return names_by_value_id.get(value_id) if value_id is not None else None
+
+    characteristics: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in _attribute_rows(data, include_identifying=False):
+        name = row.get("nombre")
+        value = resolved_value(row)
+        if not isinstance(name, str) or not name.strip() or value is None:
+            continue
+        key = (name.strip().casefold(), value.casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        characteristics.append({"nombre": name.strip(), "valor": value})
+    return characteristics
 
 
 def normalize_detail(data):

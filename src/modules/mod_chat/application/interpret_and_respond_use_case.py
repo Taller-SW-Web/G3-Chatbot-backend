@@ -32,7 +32,11 @@ from src.modules.mod_chat.application.prompts.system_prompt import (
 )
 from src.modules.mod_chat.application.tools.action_dispatcher import QUICK_ACTIONS as QUICK_ACTION_TO_TOOL
 from src.modules.mod_chat.domain.degraded_mode import DegradedMode
-from src.modules.mod_chat.domain.output_validator import OutputValidator, extract_pen_amounts
+from src.modules.mod_chat.domain.output_validator import (
+    OutputValidator,
+    extract_numbers,
+    extract_pen_amounts,
+)
 from src.modules.mod_chat.ports.chatbot_service_port import ConversationNotFoundError
 from src.modules.mod_chat.ports.domain_classifier_port import DomainClassifier
 from src.modules.mod_chat.ports.llm_provider_port import (
@@ -95,6 +99,8 @@ INVALID_ARGUMENTS_TEXT = "No entendí bien lo que necesitas, ¿puedes darme más
 IMAGE_DEGRADED_TEXT = (
     "No pude analizar la imagen en este momento. Cuéntame con palabras qué buscas y te ayudo."
 )
+
+_PRICE_FILTER_KEYS = frozenset({"precio_min", "precio_max", "presupuesto_max"})
 
 # Canonical refusal of the image domain guardrail (#327, SPEC-05 Req. 3). It is persisted verbatim instead of any
 # model text, so an off-domain image turn leaves no precedent in the history that later turns could follow.
@@ -360,6 +366,7 @@ class InterpretAndRespondUseCase:
                 return
             context = self._build_context(conversation, dialogue, images)
             turn.authorize_history(dialogue)
+            turn.set_customer_text(customer_text)
             tool_definitions = self._tools.definitions()
             execution = ToolExecutionContext(
                 conversation_id=conversation.id,
@@ -609,6 +616,7 @@ class InterpretAndRespondUseCase:
             result = ToolResult(code="ERROR_INTERNO", is_error=True)
         if result.code == "OK":
             turn.authorize_result(result)
+            turn.authorize_filter_arguments(call.arguments)
         if result.code == INVALID_ARGUMENTS:
             turn.validation_failures += 1
         turn.tool_names.append(call.name)
@@ -673,10 +681,12 @@ class InterpretAndRespondUseCase:
     ) -> "_Persisted":
         # The final stored reply is authoritative over streamed token fragments. Only successful
         # tool results can authorize commercial amounts; values from the LLM are never evidence.
+        # Customer budgets travel apart: they are quotable only as a filter echo.
         text = self._output_validator.validar(
             text,
             montos=turn.authorized_amounts,
             porcentajes=turn.authorized_percentages,
+            montos_filtro=turn.customer_filter_amounts,
         ).texto
         recommendation_rows = [row for item in blocks if item.get("tipo") == "CARRUSEL_PRODUCTOS"
                                and item.get("datos", {}).get("variant") == "recomendacion"
@@ -713,6 +723,28 @@ class _Turn:
         self.output_tokens = 0
         self.authorized_amounts: set[Decimal] = set()
         self.authorized_percentages: set[Decimal] = set()
+        self.customer_numbers: set[Decimal] = set()
+        # Customer budgets a tool actually applied as a filter. Never merged into
+        # `authorized_amounts`: the validator only quotes them inside a filter phrase.
+        self.customer_filter_amounts: set[Decimal] = set()
+
+    def set_customer_text(self, text: str) -> None:
+        """Numbers the customer wrote in the current message; scoped to this turn."""
+        self.customer_numbers = extract_numbers(text)
+
+    def authorize_filter_arguments(self, arguments: Mapping[str, Any]) -> None:
+        """A price filter of a successful tool call is quotable only as a filter echo.
+
+        Double check (RN-CNV-12): the argument comes from the model, so it is evidence only
+        when the same number appears in the customer's current message. Even then it stays
+        out of `authorized_amounts`: a budget is not a product price (SPEC-05 Req. 7).
+        """
+        for key, value in arguments.items():
+            if re.sub(r"(?<!^)(?=[A-Z])", "_", str(key)).casefold() not in _PRICE_FILTER_KEYS:
+                continue
+            number = _as_decimal(value)
+            if number is not None and number in self.customer_numbers:
+                self.customer_filter_amounts.add(number)
 
     def add_block(self, block: dict[str, Any]) -> None:
         """Keep one CARRITO block per turn: the latest tool result replaces earlier snapshots."""
