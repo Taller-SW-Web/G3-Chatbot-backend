@@ -126,6 +126,14 @@ defecto) deja el envío al worker del outbox: `POST /pago` solo encola y un SMTP
 lento no bloquea la compra. Solo si el worker está deshabilitado se activa
 `NOTIFICATION_SEND_INLINE=true` como fallback documentado.
 
+> **Railway y correo real (#356).** Railway bloquea el SMTP saliente en Free,
+> Trial y Hobby; SMTP solo está disponible en el plan Pro. Si el workspace sigue
+> en Hobby, hace falta un proveedor por API HTTPS (adaptador pendiente) o cambiar
+> de plan. El sandbox de Mailtrap no sirve para producción: usa un proveedor real
+> con remitente verificado y, para SMTP, puerto 587 con STARTTLS (el adaptador no
+> soporta TLS implícito en 465). El enlace del correo abre
+> `/pedido?pedidoId=<id>`, no `/pedidos/<id>`.
+
 Los endpoints de diagnóstico (`/health/dependencies`) y las métricas
 (`/metrics`), con sus alertas mínimas, están en
 [observabilidad](operacion/observabilidad.md).
