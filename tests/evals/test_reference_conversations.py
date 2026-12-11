@@ -8,8 +8,8 @@ the tool results leaked into the reply; the main assertions are on tool names,
 arguments and returned blocks.
 
 Without `LLM_API_KEY` the live cases skip with an explicit message; the
-deterministic clarification and degraded-mode cases still run offline, along
-with the degraded-turn guardrail and the harness smoke test.
+deterministic clarification, variant and degraded-mode cases still run
+offline, along with the degraded-turn guardrail and the harness smoke test.
 
 Issue #327 adds the domain guardrail cases: five off-domain interactions with an image (song cover, database
 diagram, game screenshot) and a text-only follow-up after an off-domain image, all of which must get the canonical
@@ -20,14 +20,19 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
+from src.modules.mod_catalog.adapters.fake_products import FakeCatalogPort, FakeInventoryPort
+from src.modules.mod_catalog.application.tools import build_tool_registry
 from src.modules.mod_chat.adapters.openai_domain_classifier import OpenAIDomainClassifier
 from src.modules.mod_chat.adapters.openai_nlp_adapter import OpenAILLMProvider
+from src.modules.mod_chat.adapters.registry_tool_adapter import RegistryToolAdapter
 from src.modules.mod_chat.application.dto.conversation_events import (
     BlockEvent,
+    ConversationEvent,
     DegradedEvent,
     FinalEvent,
     MessageAcceptedEvent,
@@ -38,6 +43,7 @@ from src.modules.mod_chat.domain.output_validator import extract_pen_amounts
 from src.modules.mod_chat.ports.domain_classifier_port import DomainVerdict
 from src.modules.mod_chat.ports.llm_provider_port import (
     Completed,
+    LLMProvider,
     LLMRole,
     LLMUnavailableError,
     TextDelta,
@@ -45,7 +51,8 @@ from src.modules.mod_chat.ports.llm_provider_port import (
     ToolCall,
     ToolCallRequested,
 )
-from src.modules.mod_chat.ports.tool_executor_port import ToolResult
+from src.modules.mod_chat.ports.tool_executor_port import ToolExecutorPort, ToolResult
+from src.shared.application.tools.tool_registry import ToolResult as RegistryToolResult
 from src.shared.domain.entities.message import MessageRole
 from tests.evals import image_fixtures
 from tests.evals.harness import (
@@ -68,6 +75,9 @@ pytestmark = pytest.mark.evals
 
 CARD = "4111 1111 1111 1111"
 PASSWORD = "Secreta123!"
+_DURAMO_QUERY = "quiero las adidas duramo, talla 38 en negro"
+_DURAMO_ID = "prod-075"
+_DURAMO_SKU = "ADI-DX-075-38-NEG"
 
 
 def _require_llm_key() -> str:
@@ -77,7 +87,10 @@ def _require_llm_key() -> str:
     return key
 
 
-def _real_world() -> ShoppingWorld:
+def _real_world(
+    *, catalog: FakeCatalogPort | None = None, inventory: FakeInventoryPort | None = None,
+    tools: ToolExecutorPort | None = None,
+) -> ShoppingWorld:
     timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
     api_key = _require_llm_key()
     provider = OpenAILLMProvider(
@@ -93,7 +106,10 @@ def _real_world() -> ShoppingWorld:
         model=(os.getenv("DOMAIN_CLASSIFIER_MODEL") or os.getenv("LLM_MODEL", "gpt-6-luna")).strip() or "gpt-6-luna",
         timeout_seconds=timeout,
     )
-    return ShoppingWorld(provider, timeout_seconds=timeout, domain_classifier=classifier)
+    return ShoppingWorld(
+        provider, timeout_seconds=timeout, catalog=catalog, inventory=inventory, tools=tools,
+        domain_classifier=classifier,
+    )
 
 
 def _successful(world: ShoppingWorld, name: str) -> list[ToolCallRecord]:
@@ -109,6 +125,134 @@ def _number(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+async def _duramo_world(provider: LLMProvider | None = None) -> ShoppingWorld:
+    # The seed lists Duramo but supplies no detail variants; model the QA shelf explicitly.
+    variants = [
+        {
+            "sku": sku,
+            "variant_id": sku,
+            "identifying_attributes": [
+                {"nombre": "Talla", "valor": size, "caracteristica_id": "talla"},
+                {"nombre": "Color", "valor": color, "caracteristica_id": "color"},
+            ],
+            "precio_regular": 240,
+        }
+        for sku, size, color in [
+            (_DURAMO_SKU, "38", "negro"),
+            ("ADI-DX-075-38-BLA", "38", "blanco"),
+            ("ADI-DX-075-39-NEG", "39", "negro"),
+        ]
+    ]
+    catalog = FakeCatalogPort(details={
+        _DURAMO_ID: {
+            "product_id": _DURAMO_ID, "name": "Adidas Duramo", "tiene_variantes": True,
+            "variants": variants,
+        },
+    })
+    inventory = FakeInventoryPort({variant["sku"]: "DISPONIBLE" for variant in variants})
+    world = (
+        _real_world(catalog=catalog, inventory=inventory)
+        if provider is None else ShoppingWorld(provider, catalog=catalog, inventory=inventory)
+    )
+    await world.messages.add(
+        world.conversation_id, MessageRole.ASSISTANT, "Aquí tienes el detalle de las Adidas Duramo.",
+    )
+    return world
+
+
+def _assert_duramo_variant_added(case: EvalCase, world: ShoppingWorld, events: Sequence[ConversationEvent]) -> None:
+    case.check(
+        "solo llamó a agregar_al_carrito", world.tools.names == ["agregar_al_carrito"], detail=world.tools.names,
+    )
+    [call] = world.tools.calls
+    case.check(
+        "envió talla y color",
+        call.arguments.get("talla") == "38" and call.arguments.get("color") == "negro",
+        detail=call.arguments,
+    )
+    lines = [(row.sku, row.quantity) for row in world.items.rows.values()]
+    case.check("agregó una unidad del SKU correcto", lines == [(_DURAMO_SKU, 1)], detail=lines)
+    kinds = block_types(events)
+    case.check(
+        "devolvió el carrito sin selector", "CARRITO" in kinds and "SELECTOR_VARIANTE" not in kinds, detail=kinds,
+    )
+
+
+@pytest.mark.asyncio
+async def test_named_variant_purchase_reference_conversation(eval_case: EvalCase):
+    """RN-CAT-16 · El modelo añade las Duramo talla 38 negra sin volver a buscar."""
+    world = await _duramo_world()
+    events = await run_reference_turn(eval_case, world, _DURAMO_QUERY)
+    _assert_duramo_variant_added(eval_case, world, events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("query", "selection", "missing", "question"), [
+    (_DURAMO_QUERY, {"talla": "38", "color": "negro"}, None, None),
+    ("en 38", {"talla": "38"}, "color", "¿En qué color lo buscas?"),
+    ("en negro", {"color": "negro"}, "talla", "¿En qué talla lo buscas?"),
+])
+async def test_named_variant_cart_path_offline(
+    eval_case: EvalCase, query: str, selection: dict[str, str],
+    missing: str | None, question: str | None,
+):
+    """RN-CAT-16 · Tool call scripted, with real registry, variant resolver and cart."""
+    provider = FakeLLMProvider([
+        [
+            ToolCallRequested(ToolCall("c1", "agregar_al_carrito", {"nombre": "Adidas Duramo", **selection})),
+            Completed("tool_calls"),
+        ],
+        [TextDelta(question or "Agregué las Adidas Duramo a tu carrito."), Completed("stop")],
+    ])
+    world = await _duramo_world(provider)
+    events = await run_reference_turn(eval_case, world, query)
+    if missing is None:
+        _assert_duramo_variant_added(eval_case, world, events)
+        return
+
+    eval_case.check("solo llamó a agregar_al_carrito", world.tools.names == ["agregar_al_carrito"])
+    eval_case.check("no agregó ningún SKU", not world.items.rows)
+    eval_case.check("solo devolvió el selector", block_types(events) == ["SELECTOR_VARIANTE"])
+    [selector] = blocks(events)
+    data = selector["datos"]
+    eval_case.check("solo faltó el atributo omitido", data["faltantes"] == [missing], detail=data)
+    eval_case.check("conservó el atributo dado", data["seleccion"] == selection, detail=data)
+    expected_question = f"en qué {missing} lo buscas"
+    tool_text = world.tools.calls[0].result.data["texto"]
+    answer = final_text(events)
+    eval_case.check(
+        "solo preguntó el atributo faltante",
+        expected_question in tool_text.casefold() and expected_question in answer.casefold(),
+        detail={"tool_text": tool_text, "answer": answer},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("query", "expected_tool"), [
+    ("Tengo una consulta sobre el seguimiento de mi pedido PED-2026-00891", "consultar_seguimiento"),
+    ("Tengo una consulta sobre mi pedido PED-2026-00891", "consultar_pedidos"),
+], ids=["tracking", "order"])
+async def test_order_context_reference_conversation(eval_case: EvalCase, query: str, expected_tool: str):
+    """RN-CNV-31 · Las entradas de seguimiento y pedido usan herramientas distintas."""
+    async def order_result(args, context):
+        return RegistryToolResult("OK", {
+            "texto": "El pedido está despachado.",
+            "bloques": [{"tipo": "ESTADO_PEDIDO", "datos": {"pedidoId": "PED-2026-00891"}}],
+        })
+
+    registry = build_tool_registry({name: order_result for name in ("consultar_pedidos", "consultar_seguimiento")})
+    world = _real_world(tools=RegistryToolAdapter(registry))
+
+    events = await run_reference_turn(eval_case, world, query)
+
+    eval_case.check("solo usó la herramienta correspondiente", world.tools.names == [expected_tool],
+                    detail=world.tools.names)
+    [call] = world.tools.calls
+    order_id = call.arguments.get("pedidoId") or call.arguments.get("pedidoRef")
+    eval_case.check("conservó el identificador del pedido", order_id == "PED-2026-00891", detail=call.arguments)
+    eval_case.check("mostró el pedido", "ESTADO_PEDIDO" in block_types(events), detail=call.result.code)
 
 
 @pytest.mark.asyncio

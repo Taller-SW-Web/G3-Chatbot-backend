@@ -575,6 +575,21 @@ async def test_context_is_summary_plus_last_12_messages_without_tool_rows():
 
 
 @pytest.mark.asyncio
+async def test_system_prompt_routing_precedence_between_tools():
+    """Routing contract by order: a named purchase and a tracking query are
+    routed before the generic search / order-list tools are mentioned."""
+    uc, conv, _, _, llm, _ = build([reply("ok")])
+    await run(uc, conv, "hola")
+
+    prompt = llm.calls[0][0][0].content[0].text
+    for tool in ("agregar_al_carrito", "buscar_productos",
+                 "consultar_seguimiento", "consultar_pedidos"):
+        assert tool in prompt
+    assert prompt.index("agregar_al_carrito") < prompt.index("buscar_productos")
+    assert prompt.index("consultar_seguimiento") < prompt.index("consultar_pedidos")
+
+
+@pytest.mark.asyncio
 async def test_system_prompt_introduces_the_assistant_only_on_the_first_reply():
     """SPEC-05 Req. 12 · Scenario: Presentación en la primera respuesta."""
     uc, conv, _, _, llm, _ = build([reply("a")])
