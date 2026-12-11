@@ -33,7 +33,7 @@ async def test_local_filter_that_empties_the_page_returns_no_carousel():
     assert result["bloques"] and all(b["tipo"] != "CARRUSEL_PRODUCTOS" for b in result["bloques"])
     assert result["bloques"][0]["tipo"] == "ACCIONES_RAPIDAS"
     assert result["total"] == 0
-    assert result["total_scope"] == "page"
+    assert result["total_scope"] == "catalog"
     assert "No encontré productos" in result["texto"]
     assert "pantalla" not in result["texto"]
 
