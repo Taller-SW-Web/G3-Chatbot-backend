@@ -128,6 +128,45 @@ _PERCENT_EVIDENCE_KEYS = frozenset({
 })
 
 _WHITESPACE = re.compile(r"\s+")
+CONVERSATION_TITLE_FALLBACK = "Nueva conversación"
+
+# SPEC-05 Req. 1 / RN-CNV-01: closed list of greetings and fillers removed from the start of the title.
+# Longest phrases come first so "buenas tardes" wins over "buenas". The match must end at a word
+# boundary, so "holanda" and "buscando" stay untouched.
+_TITLE_FILLERS = (
+    "buenos días",
+    "buenos dias",
+    "buenas tardes",
+    "buenas noches",
+    "me gustaría",
+    "me gustaria",
+    "qué tal",
+    "que tal",
+    "por favor",
+    "hola",
+    "buenas",
+    "hey",
+    "quiero",
+    "quisiera",
+    "busco",
+    "necesito",
+)
+_TITLE_SEPARATORS = " \t,:;.!?…—–-"
+# Edge punctuation only: square brackets stay so redaction placeholders like "[tarjeta oculta]" survive.
+_TITLE_EDGE_CHARS = " \t.,;:!?¡¿…—–-'\"«»"
+
+
+def _sin_muletilla_inicial(title: str) -> str:
+    """Remove one leading greeting/filler when it ends at a word boundary."""
+    folded = title.casefold()
+    for filler in _TITLE_FILLERS:
+        if not folded.startswith(filler):
+            continue
+        end = len(filler)
+        if end < len(title) and (title[end].isalnum() or title[end] == "_"):
+            continue
+        return title[end:].lstrip(_TITLE_SEPARATORS)
+    return title
 
 
 class InvalidMessageError(ValueError):
@@ -135,8 +174,23 @@ class InvalidMessageError(ValueError):
 
 
 def derive_title(text: str) -> str:
-    """Title of a conversation: the first customer message, whitespace collapsed, at most 40 characters."""
-    return _WHITESPACE.sub(" ", text).strip()[:TITLE_MAX_CHARS].rstrip()
+    """Title of a conversation derived from the customer's intention (SPEC-05 Req. 1, RN-CNV-01).
+
+    Deterministic and LLM-free: it receives the text already redacted by `SensitiveDataFilter`
+    (RN-CNV-14), drops leading greetings/fillers with their separators, trims edge punctuation,
+    collapses whitespace, truncates to `TITLE_MAX_CHARS` and falls back to "Nueva conversación"
+    when nothing useful remains.
+    """
+    title = _WHITESPACE.sub(" ", text).strip()
+    while title:
+        title = title.strip(_TITLE_EDGE_CHARS)
+        stripped = _sin_muletilla_inicial(title)
+        if stripped == title:
+            break
+        title = stripped
+    if not title:
+        return CONVERSATION_TITLE_FALLBACK
+    return title[:TITLE_MAX_CHARS].rstrip()
 
 
 class InterpretAndRespondUseCase:
