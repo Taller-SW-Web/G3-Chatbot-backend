@@ -321,6 +321,27 @@ async def test_degraded_mode_runs_only_registered_read_only_keyword_search():
 
 
 @pytest.mark.asyncio
+async def test_degraded_keyword_search_does_not_repeat_a_product_block_of_the_turn():
+    """The degraded fallback goes through the same per-turn dedupe as the agent loop."""
+    carousel = _carousel("a")
+    tools = FakeToolExecutor({
+        "ver_detalle_producto": ToolResult("OK", {}, blocks=(carousel,)),
+        "buscar_productos": ToolResult("OK", {}, blocks=(carousel,)),
+    })
+    uc, conv, messages, *_ = build(
+        [tool_turn("c1", "ver_detalle_producto", {}), LLMUnavailableError("offline")], tools=tools
+    )
+
+    events = await run(uc, conv, "busco zapatillas")
+
+    assert tools.executed[1][0:2] == ("buscar_productos", {"q": "zapatillas"})
+    product_blocks = [e.block for e in events if isinstance(e, BlockEvent) and e.block["tipo"] == "CARRUSEL_PRODUCTOS"]
+    assert product_blocks == [carousel]
+    stored = messages.by_role(MessageRole.ASSISTANT)[0]["blocks"]["blocks"]
+    assert [b for b in stored if b["tipo"] == "CARRUSEL_PRODUCTOS"] == [carousel]
+
+
+@pytest.mark.asyncio
 async def test_tool_error_is_fed_back_to_the_model():
     """SPEC-05 Req. 6 · Scenario: Herramienta protegida sin sesión."""
     tools = FakeToolExecutor({"listar_pedidos": ToolResult("REQUIERE_SESION", is_error=True)})
@@ -606,6 +627,25 @@ async def test_carousel_with_the_same_product_set_is_emitted_once_but_other_sets
 async def test_detail_and_carousel_of_the_same_product_do_not_collide():
     emitted, _ = await _run_with_tool_blocks([_carousel("a")], [_detail("a")])
     assert [b["tipo"] for b in emitted] == ["CARRUSEL_PRODUCTOS", "DETALLE_PRODUCTO"]
+
+
+@pytest.mark.asyncio
+async def test_follow_up_turn_shows_the_detail_again_because_dedupe_is_per_turn():
+    """#333 dedupes one answer; a later question about the same product may show its card again."""
+    tools = FakeToolExecutor({"ver_detalle_producto": ToolResult("OK", {}, blocks=(_detail("prod-1"),))})
+    uc, conv, messages, *_ = build([
+        tool_turn("c1", "ver_detalle_producto", {}), reply("Aquí está el detalle."),
+        tool_turn("c2", "ver_detalle_producto", {}), reply("Te lo muestro otra vez."),
+    ], tools=tools)
+
+    first = await run(uc, conv, "detalle de las Duramo")
+    second = await run(uc, conv, "¿para qué me servirían?")
+
+    assert [e.block for e in first if isinstance(e, BlockEvent)] == [_detail("prod-1")]
+    assert [e.block for e in second if isinstance(e, BlockEvent)] == [_detail("prod-1")]
+    assert [row["blocks"]["blocks"] for row in messages.by_role(MessageRole.ASSISTANT)] == [
+        [_detail("prod-1")], [_detail("prod-1")],
+    ]
 
 
 @pytest.mark.asyncio

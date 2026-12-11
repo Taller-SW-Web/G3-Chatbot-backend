@@ -475,9 +475,11 @@ class InterpretAndRespondUseCase:
                         search_call, execution, turn, conversation.id,
                     )
                     if search_result.code == "OK":
-                        turn.blocks.extend(dict(b) for b in search_result.blocks)
                         for search_block in search_result.blocks:
-                            yield BlockEvent(dict(search_block))
+                            block = dict(search_block)
+                            if not turn.add_block(block):
+                                continue  # same product already on screen this turn
+                            yield BlockEvent(block)
                     else:
                         reply = self._degraded_mode.responder("").texto
                 # Persist the validated text before publishing it, including on degraded turns.
