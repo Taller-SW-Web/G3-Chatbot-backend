@@ -83,6 +83,13 @@ que el frontend no reconstruye filtros. Sin resultados, la respuesta trae
 (precio máximo, marca, categoría, precio mínimo, talla, color, ofertas o texto
 libre), usando solo marcas y categorías reales del catálogo.
 
+Alternativas cercanas: si una búsqueda con categoría y marca, talla o color no
+tiene coincidencias, se repite una sola vez conservando categoría, precio,
+ofertas y orden, sin marca, talla, color, uso ni texto libre. Si encuentra
+productos, responde "No encontré coincidencias exactas; te muestro opciones
+cercanas." con `CARRUSEL_PRODUCTOS` `variant: "alternativas"` (`siguiente:
+null`) y conserva las acciones de relajación de los filtros originales.
+
 ## Pruebas
 
 - Unitarias: `tests/unit/mod_catalog/`

@@ -134,6 +134,48 @@ async def test_search_reference_conversation(eval_case: EvalCase):
 
 
 @pytest.mark.asyncio
+async def test_nearby_alternatives_reference_conversation(eval_case: EvalCase):
+    """busqueda-filtrado · Alternativas cercanas: sin zapatillas Puma devuelve opciones cercanas marcadas, sin presentarlas como coincidencia exacta."""
+    world = _real_world()
+    seed_brands = await world.catalog.list_brands()
+
+    async def brands_with_puma(**_kwargs):
+        # Puma is a known brand, but the seed catalog has no Puma product.
+        return [*seed_brands, {"name": "Puma", "marca_id": "brand-puma", "status": "ACTIVA"}]
+
+    world.catalog.list_brands = brands_with_puma
+
+    events = await run_reference_turn(eval_case, world, "Busco zapatillas Puma negras")
+
+    calls = _successful(world, "buscar_productos")
+    eval_case.check("llamó a buscar_productos", bool(calls), detail=world.tools.names)
+    carousels = [
+        block for call in calls for block in _blocks_of(call, "CARRUSEL_PRODUCTOS")
+        if block.get("datos", {}).get("variant") == "alternativas"
+    ]
+    eval_case.check(
+        "devolvió el carrusel de alternativas",
+        bool(carousels),
+        detail=[block.get("tipo") for call in calls for block in call.result.blocks],
+    )
+    if carousels:
+        products = carousels[0].get("datos", {}).get("productos", [])
+        eval_case.check("las alternativas tienen productos", bool(products), detail=len(products))
+        eval_case.check(
+            "ninguna alternativa es de la marca pedida",
+            all("puma" not in str(row.get("name", "")).casefold() for row in products),
+            detail=[row.get("name") for row in products],
+        )
+    reply = final_text(events).casefold()
+    eval_case.check(
+        "la respuesta aclara que no son coincidencias exactas",
+        any(marker in reply for marker in ("cercan", "exact", "similar", "alternativ", "no encontr", "no hay", "no tenemos")),
+        detail=reply,
+    )
+    assert_no_invented_amounts(eval_case, world, final_text(events))
+
+
+@pytest.mark.asyncio
 async def test_recommendation_reference_conversation(eval_case: EvalCase):
     """recomendacion · Recomendación: usa recomendar_productos con actividad y presupuesto, sin inventar datos."""
     world = _real_world()
