@@ -588,17 +588,7 @@ class ManageCartUseCase:
             if conversation_id is not None:
                 await self._touch(conversation_id)
         lines_out = [
-            {
-                "item_id": str(row.id),
-                "sku": row.sku,
-                "nombre": row.name,
-                "variante": row.variant_description,
-                "cantidad": row.quantity,
-                "precio": float(priced[i].unit_price) if priced[i].available else None,
-                "disponible": priced[i].available,
-                "imagen": row.image_url,
-            }
-            for i, row in enumerate(rows)
+            self._line_view(row, priced[i], price_rows) for i, row in enumerate(rows)
         ]
         unavailable = [line for i, line in enumerate(lines_out) if not priced[i].available]
         texto = f"Tu carrito: {len(rows)} productos · S/ {totals.total:.2f}"
@@ -697,6 +687,46 @@ class ManageCartUseCase:
 
     async def _line_count(self, cart) -> int:
         return len(await self._items.listar_por_cart(cart.id))
+
+    @staticmethod
+    def _line_view(row, priced: PricedLine, price_rows: dict) -> dict:
+        """Serialize a cart line, including its regular and final (offer) price.
+
+        `precio` keeps the regular price used by the totals. `precio_regular`
+        and `precio_final` let the UI cross out the regular price; the offer
+        extras stay null when the line is unavailable or G6 has no valid row,
+        and the frontend falls back to `precio`.
+        """
+        price_row = price_rows.get(row.sku)
+        projection = (
+            price_projection(price_row)
+            if priced.available and price_row is not None
+            else None
+        )
+        regular = (
+            float(projection["regular_price"])
+            if projection and projection["regular_price"] is not None
+            else None
+        )
+        final = (
+            float(projection["price"])
+            if projection and projection["price"] is not None
+            else None
+        )
+        return {
+            "item_id": str(row.id),
+            "sku": row.sku,
+            "nombre": row.name,
+            "variante": row.variant_description,
+            "cantidad": row.quantity,
+            "precio": float(priced.unit_price) if priced.available else None,
+            "precio_regular": regular,
+            "precio_final": final,
+            "ahorro_pct": projection["savings_pct"] if projection else None,
+            "oferta_hasta": projection["offer_valid_until"] if projection else None,
+            "disponible": priced.available,
+            "imagen": row.image_url,
+        }
 
     async def _resolve_line(self, cart, item_id, item_ref, name):
         rows = await self._items.listar_por_cart(cart.id)
