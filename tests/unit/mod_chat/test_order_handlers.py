@@ -17,7 +17,7 @@ from src.modules.mod_chat.application.tools.order_handlers import (
 )
 from src.modules.mod_orders.public import NotificationError
 from src.shared.application.tools.tool_registry import ExecutionContext
-from src.shared.domain.module_errors import ModuleRequestError
+from src.shared.domain.module_errors import ModuleRequestError, ModuleUnavailableError
 
 CUSTOMER_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 
@@ -192,6 +192,41 @@ async def test_tracking_rejected_id_reprompts(status: int):
 
     assert result.code == "OK"
     assert result.data["texto"] == INVALID_ORDER_ID_TEXT
+
+
+@pytest.mark.asyncio
+async def test_tracking_foreign_order_returns_rn_sgt_03():
+    orders = _mock_orders_port()
+    orders.get_order_detail.side_effect = NotificationError(
+        "RECURSO_NO_ENCONTRADO", "No encontré ese pedido en tu cuenta."
+    )
+    handler = build_order_handlers(orders)["consultar_seguimiento"]
+
+    result = await handler(
+        TrackingArguments(pedidoId="PED-2026-00002"), _authenticated_context()
+    )
+
+    assert result.code == "OK"
+    assert result.data["texto"] == NOT_FOUND_TEXT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "args"),
+    [
+        ("consultar_pedidos", OrderQueryArguments(pedidoId="PED-2026-00891")),
+        ("consultar_seguimiento", TrackingArguments(pedidoId="PED-2026-00891")),
+    ],
+)
+async def test_module_unavailable_keeps_retry_message(handler_name, args):
+    orders = _mock_orders_port()
+    orders.get_order_detail.side_effect = ModuleUnavailableError("sales down")
+    handler = build_order_handlers(orders)[handler_name]
+
+    result = await handler(args, _authenticated_context())
+
+    assert result.code == "OK"
+    assert result.data["texto"] == "No puedo consultar tus pedidos en este momento. ¿Quieres reintentar?"
 
 
 @pytest.mark.asyncio
