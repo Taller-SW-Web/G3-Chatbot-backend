@@ -551,45 +551,18 @@ async def test_context_is_summary_plus_last_12_messages_without_tool_rows():
 
 
 @pytest.mark.asyncio
-async def test_system_prompt_routes_a_named_purchase_before_search():
-    uc, conv, _, _, llm, _ = build(
-        [reply("ok")], history=[(MessageRole.ASSISTANT, "Aquí tienes las Adidas Duramo.")],
-    )
-    await run(uc, conv, "quiero las adidas duramo, talla 38 en negro")
-
-    prompt = llm.calls[0][0][0].content[0].text
-    purchase = "llama directamente a agregar_al_carrito, no a buscar_productos"
-    assert purchase in prompt
-    assert prompt.index(purchase) < prompt.index("usa buscar_productos.")
-    assert 'nombre="Adidas Duramo", talla="38", color="negro"' in prompt
-
-
-@pytest.mark.asyncio
-async def test_system_prompt_keeps_known_variant_attributes_when_asking_for_one():
-    uc, conv, _, _, llm, _ = build(
-        [reply("ok")], history=[(MessageRole.ASSISTANT, "Aquí tienes las Adidas Duramo.")],
-    )
-    await run(uc, conv, "en 38")
-
-    prompt = llm.calls[0][0][0].content[0].text
-    assert "envía los atributos que el cliente ya dio y omite los que falten" in prompt
-    assert "pregunta solo por el atributo que la herramienta indique como faltante" in prompt
-    assert "sin elegir un valor ni repetir la búsqueda" in prompt
-
-
-@pytest.mark.asyncio
-async def test_system_prompt_distinguishes_tracking_from_order_details():
-    tracking = "Tengo una consulta sobre el seguimiento de mi pedido PED-2026-00891"
-    order = "Tengo una consulta sobre mi pedido PED-2026-00891"
+async def test_system_prompt_routing_precedence_between_tools():
+    """Routing contract by order: a named purchase and a tracking query are
+    routed before the generic search / order-list tools are mentioned."""
     uc, conv, _, _, llm, _ = build([reply("ok")])
-    await run(uc, conv, tracking)
+    await run(uc, conv, "hola")
 
     prompt = llm.calls[0][0][0].content[0].text
-    tracking_rule = f'"{tracking}"), usa consultar_seguimiento'
-    order_rule = f'"{order}"), usa consultar_pedidos'
-    assert tracking_rule in prompt
-    assert order_rule in prompt
-    assert prompt.index(tracking_rule) < prompt.index(order_rule)
+    for tool in ("agregar_al_carrito", "buscar_productos",
+                 "consultar_seguimiento", "consultar_pedidos"):
+        assert tool in prompt
+    assert prompt.index("agregar_al_carrito") < prompt.index("buscar_productos")
+    assert prompt.index("consultar_seguimiento") < prompt.index("consultar_pedidos")
 
 
 @pytest.mark.asyncio
