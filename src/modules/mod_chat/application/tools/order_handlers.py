@@ -6,7 +6,9 @@ and a foreign order looks exactly like an unknown one. Blocks follow the
 frontend contract: `LISTA_PEDIDOS` carries `pedidos`; `ESTADO_PEDIDO` carries
 `hitos` from Ventas and, for tracking, `datos.seguimiento` from Despacho.
 """
+import re
 from typing import Any, Protocol
+from uuid import UUID
 
 from src.modules.mod_catalog.public import OrderQueryArguments
 from src.modules.mod_chat.application.tools.tool_blocks import (
@@ -31,7 +33,26 @@ NON_FINAL_STATES = frozenset({"CREADO", "PAGADO", "EN_PREPARACION", "DESPACHADO"
 MAX_LISTED = 5
 QUERY_PAGE_SIZE = 50
 NOT_FOUND_TEXT = "No encontré ese pedido en tu cuenta. Revisa el número e inténtalo de nuevo."
+INVALID_ORDER_ID_TEXT = (
+    "Ese código no tiene formato de número de pedido (por ejemplo, PED-2026-00891). "
+    "Envíame el número correcto o revisa tus pedidos."
+)
 UNAVAILABLE_TEXT = "No puedo consultar tus pedidos en este momento. ¿Quieres reintentar?"
+# Ventas order numbers follow PED-YYYY-NNNNN (tests also use PED-YYYY-ALNUM or UUIDs).
+_ORDER_ID_RE = re.compile(r"^PED-\d{4}-[A-Z0-9]+$", re.IGNORECASE)
+
+
+def _is_valid_order_id(value: str) -> bool:
+    candidate = value.strip()
+    if not candidate:
+        return False
+    if _ORDER_ID_RE.fullmatch(candidate):
+        return True
+    try:
+        UUID(candidate)
+    except ValueError:
+        return False
+    return True
 
 
 class OrdersQueryPort(Protocol):
@@ -118,6 +139,14 @@ def order_not_found() -> ToolResult:
     })
 
 
+def order_invalid_format() -> ToolResult:
+    return ToolResult("OK", {
+        "texto": INVALID_ORDER_ID_TEXT,
+        "bloques": [actions(
+            {"id": "CONSULTAR_PEDIDOS", "etiqueta": "Ver mis pedidos", "payload": {}})],
+    })
+
+
 def _detail_block(detail: dict[str, Any], seguimiento: dict[str, Any] | None = None) -> dict[str, Any]:
     summary = _summary(detail)
     pedido = {**summary, "envio": detail.get("envio"), "items": detail.get("items") or []}
@@ -169,9 +198,12 @@ def build_order_handlers(orders: OrdersQueryPort) -> dict[str, Any]:
         if caller is None or caller.customer_id is None or not context.access_token:
             return _requiere_sesion("consultar_pedidos", args)
         try:
-            if args.pedidoId:
+            if args.pedidoId and args.pedidoId.strip():
+                order_id = args.pedidoId.strip()
+                if not _is_valid_order_id(order_id):
+                    return order_invalid_format()
                 detail = await orders.get_order_detail(
-                    caller.customer_id, args.pedidoId, holder_token=context.access_token,
+                    caller.customer_id, order_id, holder_token=context.access_token,
                 )
                 return ToolResult("OK", {
                     "texto": _detail_text(detail),
@@ -214,8 +246,14 @@ def build_order_handlers(orders: OrdersQueryPort) -> dict[str, Any]:
                 return _requiere_sesion("consultar_pedidos", args)
             if exc.status in (403, 404):
                 return order_not_found()
+            if exc.status in (400, 422):
+                return order_invalid_format()
             return order_unavailable()
-        except (ModuleUnavailableError, NotificationError):
+        except NotificationError as exc:
+            if exc.code == "RECURSO_NO_ENCONTRADO":
+                return order_not_found()
+            return order_unavailable()
+        except ModuleUnavailableError:
             return order_unavailable()
 
     async def consultar_seguimiento(args: Any, context: ExecutionContext) -> ToolResult:
@@ -223,6 +261,8 @@ def build_order_handlers(orders: OrdersQueryPort) -> dict[str, Any]:
         if caller is None or caller.customer_id is None or not context.access_token:
             return _requiere_sesion("consultar_seguimiento", args)
         order_id = str(args.pedidoId or args.pedidoRef or "").strip()
+        if not _is_valid_order_id(order_id):
+            return order_invalid_format()
         try:
             detail = await orders.get_order_detail(
                 caller.customer_id, order_id, holder_token=context.access_token,
@@ -235,9 +275,15 @@ def build_order_handlers(orders: OrdersQueryPort) -> dict[str, Any]:
                 return _requiere_sesion("consultar_seguimiento", args)
             if exc.status in (403, 404):
                 return order_not_found()
+            if exc.status in (400, 422):
+                return order_invalid_format()
             return order_unavailable(
                 "CONSULTAR_SEGUIMIENTO", {"pedidoId": order_id})
-        except (ModuleUnavailableError, NotificationError):
+        except NotificationError as exc:
+            if exc.code == "RECURSO_NO_ENCONTRADO":
+                return order_not_found()
+            return order_unavailable("CONSULTAR_SEGUIMIENTO", {"pedidoId": order_id})
+        except ModuleUnavailableError:
             return order_unavailable("CONSULTAR_SEGUIMIENTO", {"pedidoId": order_id})
         # SPEC-18 Req. 3: the UI gets the whitelist including `recibidoPor`; the
         # registry adapter strips blocks before the model sees anything.
