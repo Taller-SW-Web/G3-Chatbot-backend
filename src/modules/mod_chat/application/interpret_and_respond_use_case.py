@@ -153,7 +153,7 @@ _TITLE_FILLERS = (
 )
 _TITLE_SEPARATORS = " \t,:;.!?…—–-"
 # Edge punctuation only: square brackets stay so redaction placeholders like "[tarjeta oculta]" survive.
-_TITLE_EDGE_PUNCTUATION = re.compile(r"^[\s.,;:!?¡¿…—–\-'\"«»]+|[\s.,;:!?¡¿…—–\-'\"«»]+$")
+_TITLE_EDGE_CHARS = " \t.,;:!?¡¿…—–-'\"«»"
 
 
 def _sin_muletilla_inicial(title: str) -> str:
@@ -183,7 +183,7 @@ def derive_title(text: str) -> str:
     """
     title = _WHITESPACE.sub(" ", text).strip()
     while title:
-        title = _TITLE_EDGE_PUNCTUATION.sub("", title).strip()
+        title = title.strip(_TITLE_EDGE_CHARS)
         stripped = _sin_muletilla_inicial(title)
         if stripped == title:
             break
