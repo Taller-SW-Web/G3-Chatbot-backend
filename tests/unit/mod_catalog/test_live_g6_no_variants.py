@@ -90,6 +90,58 @@ async def test_detail_has_real_sku_without_synthetic_variant():
     assert_simple(result["bloques"][0]["datos"]["producto"])
 
 
+@pytest.mark.asyncio
+async def test_detail_does_not_invent_names_for_g6_value_ids():
+    data = detail()
+    uc, ctx = service(data)
+
+    result = await uc.detail(ProductArguments(product_id=data["product_id"]), ctx)
+    producto = result["bloques"][0]["datos"]["producto"]
+
+    # The captured payload only carries `valor: {valor_id}`: no name is invented.
+    assert producto["characteristics"] == []
+    assert producto["description"] == data["description"]
+    assert producto["images"] == data["images"]
+    assert producto["variants"] == []
+
+
+@pytest.mark.asyncio
+async def test_detail_resolves_value_ids_from_variant_attributes():
+    data = detail()
+    color = data["attributes"][0]
+    data["attributes"].extend([
+        {"caracteristica_id": "uso", "nombre": "Uso", "valor": {"nombre": "Entrenamiento"}},
+        {"caracteristica_id": "blank", "nombre": " ", "valor": "ignorado"},
+        {"caracteristica_id": "unknown", "nombre": "Origen", "valor": {"valor_id": "missing-id"}},
+    ])
+    data["variants"] = [{
+        "variant_id": "ad478840-d9fa-5c02-8e4f-d6bdbd0b1914-color",
+        "sku": SKU,
+        "identifying_attributes": [{
+            "caracteristica_id": color["caracteristica_id"],
+            "nombre": "Color",
+            "valor": {"nombre": "Multicolor", "valor_id": color["valor"]["valor_id"]},
+        }],
+        "non_identifying_attributes": [
+            {"caracteristica_id": "material", "nombre": "Material", "valor": "Malla"},
+        ],
+    }]
+    uc, ctx = service(data)
+
+    result = await uc.detail(ProductArguments(product_id=data["product_id"]), ctx)
+    producto = result["bloques"][0]["datos"]["producto"]
+
+    assert producto["characteristics"] == [
+        {"nombre": "Color", "valor": "Multicolor"},
+        {"nombre": "Uso", "valor": "Entrenamiento"},
+        {"nombre": "Material", "valor": "Malla"},
+    ]
+    # Identifying attributes stay in the selector; unresolved references are skipped.
+    assert all(pair["nombre"] != "Talla" for pair in producto["characteristics"])
+    assert all(pair["nombre"].strip() and pair["valor"].strip()
+               for pair in producto["characteristics"])
+
+
 @pytest.mark.parametrize("endpoint", ["/catalogo/productos", "/catalogo/productos/ad478840-d9fa-5c02-8e4f-d6bdbd0b1914"])
 def test_rest_projects_simple_products(endpoint):
     uc, _ = service()
