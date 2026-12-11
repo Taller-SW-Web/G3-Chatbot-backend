@@ -243,6 +243,12 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 sent_q = filters.q
             items = page.get("items", [])
             if not items:
+                alternatives = await self._nearby_alternatives(
+                    args, filters, categories, brands,
+                    conversation_id=conversation_id, memory=memory, deadline_at=deadline_at,
+                )
+                if alternatives is not None:
+                    return alternatives
                 return {
                     "code": "OK",
                     "total": 0,
@@ -266,6 +272,12 @@ class ManageCatalogUseCase(DiscoveryMixin):
             scope = "page" if args.soloOfertas or local_filter else "catalog"
             if not summaries:
                 # Local filters can empty the page: never render an empty carousel.
+                alternatives = await self._nearby_alternatives(
+                    args, filters, categories, brands,
+                    conversation_id=conversation_id, memory=memory, deadline_at=deadline_at,
+                )
+                if alternatives is not None:
+                    return alternatives
                 return {
                     "code": "OK",
                     "partial": partial,
@@ -326,6 +338,84 @@ class ManageCatalogUseCase(DiscoveryMixin):
             "partial": partial,
             "total_scope": scope,
             **({"complete": exhausted, "pages_scanned": pages_scanned} if discover_offers else {}),
+        }
+
+    async def _nearby_alternatives(
+        self, args, filters, categories, brands, *, conversation_id, memory, deadline_at,
+    ) -> dict[str, Any] | None:
+        """One extra search with the brand/size/color filters dropped (SPEC-06 "Alternativas cercanas").
+
+        Runs only when the search had a category plus at least one of brand, size or
+        color and found nothing. Keeps category, price range, `soloOfertas` and `orden`.
+        The free text `q` and `uso` are dropped too: after category/brand normalization
+        `q` only holds leftover words (brand, color, model) that would re-empty the retry.
+        Returns None when it does not apply or finds nothing, so the caller keeps the
+        classic "Sin resultados" answer. Never recurses: it is the only retry.
+        """
+        category_id = args.categoriaId or filters.category_id
+        brand_id = args.marcaId or filters.brand_id
+        if not category_id or not (brand_id or args.talla is not None or args.color is not None):
+            return None
+        retry_args = args.model_copy(update={
+            "q": None, "marca": None, "marcaId": None, "talla": None, "color": None,
+            "uso": None, "pagina": 1,
+        })
+        retry_filters = NormalizedFilters(category_id=category_id)
+        page = await self._search_page(retry_args, retry_filters)
+        items = page.get("items", [])
+        if not items:
+            return None
+        rows = await self._summarize(items[:10], deadline_at=deadline_at)
+        partial = rows.partial
+        summaries: list[dict[str, Any]] = list(rows)
+        if args.soloOfertas:
+            summaries = [row for row in summaries if row["offer_price"] is not None]
+        if not summaries:
+            return None
+        scope = "page" if args.soloOfertas else "catalog"
+        total = len(summaries) if args.soloOfertas else page.get("total", len(summaries))
+        summaries = sort_summaries(summaries, args.orden)
+        for index, row in enumerate(summaries, 1):
+            row["ref"] = index
+        memory[MEMORY_CAROUSEL_KEY] = [s["product_id"] for s in summaries]
+        memory[MEMORY_FILTERS_KEY] = {
+            # What the carousel really shows: the retry filters, not the original ones.
+            "q": None,
+            "q_normalized": None,
+            "category_id": category_id,
+            "brand_id": None,
+            "precio_min": str(args.precioMin) if args.precioMin is not None else None,
+            "precio_max": str(args.precioMax) if args.precioMax is not None else None,
+            "orden": args.orden,
+            "solo_ofertas": args.soloOfertas,
+            "talla": None,
+            "color": None,
+        }
+        await self._save_memory(conversation_id, memory)
+        text = "No encontré coincidencias exactas; te muestro opciones cercanas."
+        if partial:
+            text += " Resultado parcial: no pudimos obtener algunos productos o datos."
+        return {
+            "code": "OK",
+            "texto": text,
+            "bloques": [
+                {
+                    "id": uuid.uuid4().hex,
+                    "tipo": "CARRUSEL_PRODUCTOS",
+                    "datos": {
+                        "productos": summaries,
+                        "partial": partial,
+                        "total": total,
+                        "variant": "alternativas",
+                        # Alternatives are not a page of the original filters: no page turn.
+                        "siguiente": None,
+                    },
+                },
+                *self._relaxation_block(args, filters, categories, brands),
+            ],
+            "total": total,
+            "partial": partial,
+            "total_scope": scope,
         }
 
     async def _search_page(self, args, filters, *, use: str | None = None) -> dict[str, Any]:

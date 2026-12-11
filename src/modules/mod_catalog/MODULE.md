@@ -109,6 +109,13 @@ aditivas (el bloque sigue siendo `dict[str, Any]`; `docs/openapi.json` no cambia
 `variants[]` conserva la forma del resumen (`sku`, `talla`, `color`): el
 selector no consume la imagen por variante, así que no se publica.
 
+Alternativas cercanas: si una búsqueda con categoría y marca, talla o color no
+tiene coincidencias, se repite una sola vez conservando categoría, precio,
+ofertas y orden, sin marca, talla, color, uso ni texto libre. Si encuentra
+productos, responde "No encontré coincidencias exactas; te muestro opciones
+cercanas." con `CARRUSEL_PRODUCTOS` `variant: "alternativas"` (`siguiente:
+null`) y conserva las acciones de relajación de los filtros originales.
+
 ## Pruebas
 
 - Unitarias: `tests/unit/mod_catalog/`
