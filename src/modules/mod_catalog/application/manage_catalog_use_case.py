@@ -28,7 +28,11 @@ from src.modules.mod_catalog.domain.product_normalizer import (
     ProductNormalizer,
 )
 from src.modules.mod_catalog.domain.product_ordering import normalize_order, sort_summaries
-from src.modules.mod_catalog.domain.product_projection import normalize_detail, sellable_skus
+from src.modules.mod_catalog.domain.product_projection import (
+    detail_characteristics,
+    normalize_detail,
+    sellable_skus,
+)
 from src.modules.mod_catalog.domain.similar_products import SimilarProducts
 from src.modules.mod_catalog.domain.stock_validator import StockValidator
 from src.modules.mod_catalog.domain.variant_resolver import VariantResolver, known_selection
@@ -532,6 +536,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
         except Exception as exc:
             raise self.map_module_error(exc, inactive=True) from exc
         summary = (await self._summarize([data], prefetched={product_id: data}))[0]
+        producto = {**summary, **self._detail_extras(data, summary)}
         try:
             extras = await self.cross_sell(product_id, context)
         except Exception:
@@ -542,7 +547,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
             "bloques": [{
                 "id": uuid.uuid4().hex,
                 "tipo": "DETALLE_PRODUCTO",
-                "datos": {"producto": summary},
+                "datos": {"producto": producto},
             }, *extras],
         }
 
@@ -894,6 +899,34 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 {"sku": str(v.get("sku")), "talla": v.get("talla"), "color": v.get("color")}
                 for v in variants if v.get("sku")
             ],
+        }
+
+    @staticmethod
+    def _detail_extras(data: dict, summary: dict[str, Any]) -> dict[str, Any]:
+        """Full description, gallery and characteristics for SPEC-09 detail.
+
+        These keys are additive on top of the card summary; SPEC-05 allows new
+        block keys and cards keep their 90-character `short_description`. Variant
+        images stay out: the selector only consumes `sku`, `talla` and `color`.
+        """
+        detail = normalize_detail(data)
+        raw_description = detail.get("description")
+        description = (
+            raw_description.strip()
+            if isinstance(raw_description, str) and raw_description.strip()
+            else None
+        )
+        raw_images = detail.get("images")
+        images = [
+            url.strip() for url in raw_images
+            if isinstance(url, str) and url.strip()
+        ] if isinstance(raw_images, list) else []
+        if not images and summary.get("image"):
+            images = [summary["image"]]
+        return {
+            "description": description,
+            "images": images,
+            "characteristics": detail_characteristics(detail),
         }
 
     @staticmethod
