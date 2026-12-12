@@ -497,6 +497,9 @@ class ManageCheckoutUseCase:
                 "cantidad": it.quantity,
                 "precio": float(it.unit_price_ref),
                 "imagen": it.image_url,
+                # Kept in the checkout snapshot so the order detail can show the
+                # variant even when G5 only publishes sku (#365).
+                "variante": getattr(it, "variant_description", None),
             }
             for it in items
         ]

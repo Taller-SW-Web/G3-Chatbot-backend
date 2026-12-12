@@ -116,6 +116,7 @@ def provide_orders_service(session: AsyncSession = Depends(get_session)) -> Orde
         sales_client=provide_sales_port(settings),
         dispatch=dispatch,
         order_refs=OrderRefPostgresAdapter(session),
+        checkout_snapshot=provide_checkout_snapshot(session),
     )
 
 
