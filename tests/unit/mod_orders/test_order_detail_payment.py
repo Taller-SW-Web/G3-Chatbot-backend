@@ -41,3 +41,54 @@ def test_order_detail_response_keeps_pago_null_when_absent():
     del payload["pago"]
 
     assert OrderDetailResponse.model_validate(payload).pago is None
+
+
+def test_order_detail_response_keeps_variant_attributes_of_each_line():
+    payload = _detail()
+    payload["items"] = [
+        {
+            "productoId": "prod-001",
+            "sku": "ADI-IE7261-NEG-42",
+            "descripcion": "Adidas Duramo SL",
+            "cantidad": 2,
+            "precioUnitario": 179.90,
+            "talla": "42",
+            "color": "Negro",
+            "variante": "42 / Negro",
+        },
+        {
+            "productoId": "prod-001",
+            "sku": "ADI-IE7261-NEG-40",
+            "descripcion": "Adidas Duramo SL",
+            "cantidad": 1,
+            "precioUnitario": 179.90,
+            "talla": "40",
+            "color": "Negro",
+        },
+    ]
+
+    detail = OrderDetailResponse.model_validate(payload)
+
+    assert [(item.talla, item.color, item.variante) for item in detail.items] == [
+        ("42", "Negro", "42 / Negro"),
+        ("40", "Negro", None),
+    ]
+
+
+def test_order_detail_response_keeps_items_without_variant_attributes():
+    payload = _detail()
+    payload["items"] = [
+        {
+            "productoId": "prod-002",
+            "sku": "BAL-01",
+            "descripcion": "Balón",
+            "cantidad": 1,
+            "precioUnitario": 49.90,
+        }
+    ]
+
+    detail = OrderDetailResponse.model_validate(payload)
+
+    assert detail.items[0].talla is None
+    assert detail.items[0].color is None
+    assert detail.items[0].variante is None

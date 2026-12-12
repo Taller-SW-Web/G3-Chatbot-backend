@@ -419,6 +419,10 @@ class OrderLineItemDTO(BaseModel):
     descripcion: str
     cantidad: int = Field(..., ge=1)
     precioUnitario: float = Field(..., ge=0)
+    # Optional variant attributes: G5 may publish them; old clients ignore them (#365).
+    talla: str | None = None
+    color: str | None = None
+    variante: str | None = None
 
 
 class OrderHistoryMilestoneDTO(BaseModel):

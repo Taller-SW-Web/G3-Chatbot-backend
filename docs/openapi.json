@@ -144,7 +144,6 @@
             "anyOf": [
               {
                 "contentMediaType": "application/octet-stream",
-                "format": "binary",
                 "type": "string"
               },
               {
@@ -183,7 +182,6 @@
         "properties": {
           "archivo": {
             "contentMediaType": "application/octet-stream",
-            "format": "binary",
             "title": "Archivo",
             "type": "string"
           }
@@ -210,7 +208,6 @@
           },
           "file": {
             "contentMediaType": "application/octet-stream",
-            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -1343,6 +1340,17 @@
             "title": "Cantidad",
             "type": "integer"
           },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
           "descripcion": {
             "title": "Descripcion",
             "type": "string"
@@ -1359,6 +1367,28 @@
           "sku": {
             "title": "Sku",
             "type": "string"
+          },
+          "talla": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talla"
+          },
+          "variante": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variante"
           }
         },
         "required": [
