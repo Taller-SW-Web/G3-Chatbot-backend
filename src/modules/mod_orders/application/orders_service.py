@@ -136,6 +136,11 @@ class OrdersService:
             public_raw = {k: v for k, v in raw.items() if k != "historialEstados"}
             detail = {
                 **_with_status_label({**public_raw, "total": total, "moneda": moneda}),
+                # Despacho publishes milestones once the order leaves preparation;
+                # G5's own flag is often absent/false even then (#365 follow-up).
+                "seguimientoDisponible": str(raw.get("estado") or "").strip().upper()
+                in {"DESPACHADO", "ENTREGADO"}
+                or bool(raw.get("seguimientoDisponible")),
                 "motivoAnulacion": reason if str(raw.get("estado") or "").upper() == "ANULADO" else None,
                 "reembolso": refund_message(str(raw.get("estado") or ""), reason, payment, history),
                 "historial": [
