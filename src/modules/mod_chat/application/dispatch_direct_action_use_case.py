@@ -106,11 +106,18 @@ class DispatchDirectActionUseCase:
                 tool_name=action_type,
                 result_code=result.code,
             )
+            # A card detail is a read opened by the client: the action and its text stay
+            # in history (RN-CNV-13), but the DETALLE_PRODUCTO block is not persisted so
+            # the chat does not paint a second ficha behind the modal (#294). The REST
+            # response still returns the block for the client that requested it.
+            persist_blocks = None if action_type == "VER_DETALLE_PRODUCTO" else (
+                {"blocks": list(blocks)} if blocks else None
+            )
             assistant_message = await self._messages.add(
                 conversation_id,
                 MessageRole.ASSISTANT,
                 text,
-                blocks={"blocks": list(blocks)} if blocks else None,
+                blocks=persist_blocks,
             )
             await self._conversations.touch(conversation_id)
             await self._uow.commit()
