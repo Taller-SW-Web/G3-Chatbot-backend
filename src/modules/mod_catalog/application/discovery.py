@@ -53,6 +53,32 @@ ACTIVITY_CATEGORIES = {
     "ciclismo": ("Cascos", "Guantes", "Accesorios"),
 }
 
+# Everyday words for a known activity ("pichanga" is futbol).
+ACTIVITY_ALIASES = {
+    "football": "futbol", "soccer": "futbol", "fulbito": "futbol", "pichanga": "futbol",
+    "trote": "trotar", "pesas": "gym", "crossfit": "gym", "basket": "basquet", "volley": "voley",
+}
+
+
+def canonical_activity(value: str) -> str:
+    """Known activity named inside a phrase ("jugar fútbol" -> "futbol"); else the text as given.
+
+    The LLM sends the customer's own words, so an exact lookup missed sports the
+    store sells and answered as if they were outside the catalog.
+    """
+    folded = fold(value).strip()
+    if folded in ACTIVITY_CATEGORIES:
+        return folded
+    words = folded.replace(",", " ").split()
+    padded = f" {' '.join(words)} "
+    for key in sorted(ACTIVITY_CATEGORIES, key=len, reverse=True):
+        if f" {key} " in padded:
+            return key
+    for word in words:
+        if word in ACTIVITY_ALIASES:
+            return ACTIVITY_ALIASES[word]
+    return value
+
 
 class DiscoveryMixin:
     async def promotions(self):
@@ -128,6 +154,7 @@ class DiscoveryMixin:
                     "bloques": await self.cross_sell(product_id, context)}
         profile = memory.get("recommendationProfile", {})
         incoming = args.model_dump(exclude_none=True, exclude_unset=True, mode="json")
+        incoming["actividad"] = canonical_activity(incoming["actividad"])
         if fold(profile.get("actividad", "")) != fold(incoming["actividad"]):
             profile = {}
             memory["recommendationQuestions"] = 0

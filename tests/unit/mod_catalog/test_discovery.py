@@ -427,6 +427,23 @@ async def test_activity_without_resolvable_type_searches_only_main_category(tipo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("actividad", ["jugar fútbol", "para la pichanga", "Fútbol"])
+async def test_known_sport_inside_a_phrase_is_never_outside_sports(actividad):
+    uc, ctx, _ = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad=actividad), ctx)
+    assert "Somos una tienda deportiva" not in result["texto"]
+    assert result["texto"] == "¿En qué superficie juega?"
+
+
+@pytest.mark.asyncio
+async def test_running_phrase_recommends_running_instead_of_out_of_sports():
+    uc, ctx, searched = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad="ropa para salir a correr"), ctx)
+    assert "Somos una tienda deportiva" not in result["texto"]
+    assert searched == ["cat-zapatillas"]
+
+
+@pytest.mark.asyncio
 async def test_activity_with_empty_main_category_falls_back_to_its_other_categories():
     # "gym": main category Polos has nothing for "gimnasio"; never answer empty when the
     # activity's other categories have stock.
