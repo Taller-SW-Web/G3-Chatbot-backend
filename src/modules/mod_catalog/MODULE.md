@@ -126,6 +126,26 @@ responde "No encontré coincidencias exactas; te muestro opciones cercanas."
 con `CARRUSEL_PRODUCTOS` `variant: "alternativas"` (`siguiente: null`) y
 conserva las acciones de relajación de los filtros originales.
 
+## Recomendación por tipo de producto
+
+`recomendar_productos` acepta `tipoProducto` opcional (lo que pidió el cliente:
+"zapatillas", "polos", "medias"...). Se resuelve con el normalizador de
+categorías; si no se resuelve se ignora. Solo vive en la petición que lo nombra.
+
+- Con `tipoProducto` resuelto: se busca solo esa categoría (la palabra de la
+  actividad se usa únicamente si es la categoría principal de la actividad).
+- Con `uso`/actividad `outfit`: pregunta "¿Para quién es el outfit?" y luego
+  recorre las categorías de la actividad (calzado + complementos), al menos un
+  producto por categoría.
+- Sin tipo ni outfit: solo la categoría principal de la actividad (la primera
+  de `ACTIVITY_CATEGORIES`).
+- Se muestran de 3 a 5 productos con stock, sin cambios de ranking.
+- Actividad fuera de `ACTIVITY_CATEGORIES` (y sin tipo ni outfit) sin productos
+  elegibles: texto "Somos una tienda deportiva: no tenemos productos para
+  "<actividad>". ¿Te muestro opciones deportivas o casuales?" con
+  `ACCIONES_RAPIDAS` `BUSCAR_PRODUCTOS` ("Ver ropa deportiva", "Ver zapatillas
+  casuales") y sin carrusel.
+
 ## Pruebas
 
 - Unitarias: `tests/unit/mod_catalog/`
