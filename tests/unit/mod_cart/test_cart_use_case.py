@@ -1,5 +1,6 @@
 """Cart use case flows (SPEC-11, SPEC-10). Fakes only: no network, no database."""
 import logging
+import re
 import uuid
 from decimal import Decimal
 
@@ -178,6 +179,31 @@ async def test_customer_cannot_touch_a_foreign_conversation():
                           sku="NIK-REV7-42-NEG", quantity=1)
     assert error.value.code == "RECURSO_NO_ENCONTRADO"
     assert cart_uc._conversation_context.messages.rows == []
+
+
+@pytest.mark.asyncio
+async def test_add_confirmation_puts_variant_before_price_and_cart_on_its_own_line():
+    """"Agregué X (42 / negro) · S/ …." then a blank line and the cart summary (#390)."""
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", size="42", color="negro")
+    added, summary = result["texto"].split("\n\n")
+    assert re.fullmatch(r"Agregué Nike Revolution 7 \(42 / negro\) · S/ \d+\.\d{2}\.", added)
+    assert re.fullmatch(r"Tu carrito: 1 producto · S/ \d+\.\d{2}", summary)
+
+
+@pytest.mark.asyncio
+async def test_add_confirmation_states_the_quantity_and_unit_price():
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", size="42", color="negro",
+        quantity=2)
+    added = result["texto"].split("\n\n")[0]
+    assert re.fullmatch(r"Agregué 2 × Nike Revolution 7 \(42 / negro\) · S/ \d+\.\d{2} c/u\.", added)
 
 
 @pytest.mark.asyncio
