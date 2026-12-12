@@ -126,6 +126,8 @@ async def test_cross_sell_persistence_once_silence_resume_and_no_leakage():
     uc, ctx = service({"SKU1": "INDETERMINADO", "SKU2": "AGOTADO"})
     rows = await uc.cross_sell("0", ctx)
     assert len(rows[0]["datos"]["productos"]) == 1
+    # Only the carousel: no "No, gracias" chip (#389); the text still silences.
+    assert [row["tipo"] for row in rows] == ["CARRUSEL_PRODUCTOS"]
     reloaded = ManageCatalogUseCase(uc._catalog, uc._inventory, uc._conversation_context, uc._uow)
     assert await reloaded.cross_sell("0", ctx) == []
     await reloaded.silence(EmptyArguments(), ctx)
@@ -265,7 +267,8 @@ async def test_streamed_recommendations_reject_model_factual_justification():
     final = events[-1].message
     assert "impermeables" not in str([getattr(event, "text", "") for event in events])
     assert "impermeables" not in final.text and "carbono" not in final.text
-    assert "Running" in final.text
+    # Server-derived intro; the cards carry each product (#387).
+    assert final.text.startswith("Te dejo ")
     assert final.blocks["blocks"][0]["datos"]["variant"] == "recomendacion"
     assert messages.rows[-1]["text"] == final.text
 

@@ -105,7 +105,11 @@ class ManageCartUseCase:
                   producto_ref=None, product_id=None, name=None, size=None, color=None,
                   quantity: int = 1, tool: str = "agregar_al_carrito", deliver_cross_sell: bool = True) -> dict:
         if not 1 <= quantity <= MAX_PER_LINE:
-            raise CartError("LIMITE_CANTIDAD", f"quantity {quantity} out of 1..10")
+            raise CartError(
+                "LIMITE_CANTIDAD",
+                f"El máximo por producto es {MAX_PER_LINE} unidades.",
+                {"cantidad_solicitada": quantity, "cantidad_maxima": MAX_PER_LINE},
+            )
         added: list[dict] = []
         result = await self._mutate(
             caller, conversation_id, tool,
@@ -363,6 +367,7 @@ class ManageCartUseCase:
                         "faltantes": list(exc.data.get("faltantes", [])),
                         "product_id": exc.data.get("product_id"),
                         "seleccion": exc.data.get("seleccion", {}),
+                        "cantidad": exc.data.get("cantidad", 1),
                         "bloques": [{
                             "id": uuid.uuid4().hex,
                             "tipo": "SELECTOR_VARIANTE",
@@ -382,7 +387,8 @@ class ManageCartUseCase:
             return texto
         datos = bloques[0].get("datos", {})
         lineas = datos.get("lineas", [])
-        return f"{texto} Tu carrito: {len(lineas)} productos · S/ {datos.get('total', 0):.2f}"
+        # Blank line: the chat renders Markdown, where a single newline is a space (#390).
+        return f"{texto}\n\n{_cart_count_text(len(lineas), datos.get('total', 0))}"
 
     async def _add_line(self, cart, conversation_id, sku, producto_ref,
                         product_id, size, color, quantity, live, added=None, name=None) -> str:
@@ -396,7 +402,7 @@ class ManageCartUseCase:
         sku_value, detail, variant = resolved
         if sku_value is None:
             if isinstance(variant, dict) and variant.get("faltantes"):
-                raise self._variant_required_error(detail, variant)
+                raise self._variant_required_error(detail, variant, quantity)
             raise CartError(
                 "PRODUCTO_NO_DISPONIBLE", "could not resolve a sellable SKU"
             )
@@ -441,9 +447,15 @@ class ManageCartUseCase:
             )
         if added is not None:
             added.append(str(detail.get("product_id")))
-        prefijo = f"Agregué {detail.get('name') or sku_value} (S/ {float(price):.2f})."
-        suffix = f"{prefijo}{self._variant_suffix(variant)}"
-        return f"{suffix} {warning}" if warning else suffix
+        # "Agregué Adidas Runfalcon 3.0 (38 / Gris) · S/ 249.90.": the variant
+        # goes with the name, before the price (#390).
+        quantity_text = f"{quantity} × " if quantity > 1 else ""
+        unit = " c/u" if quantity > 1 else ""
+        message = (
+            f"Agregué {quantity_text}{detail.get('name') or sku_value}"
+            f"{self._variant_suffix(variant)} · S/ {float(price):.2f}{unit}."
+        )
+        return f"{message} {warning}" if warning else message
 
     async def _set_quantity(self, cart, item_id, item_ref, name, quantity, live) -> str:
         row = await self._resolve_line(cart, item_id, item_ref, name)
@@ -606,7 +618,7 @@ class ManageCartUseCase:
             for i, row in enumerate(rows)
         ]
         unavailable = [line for i, line in enumerate(lines_out) if not priced[i].available]
-        texto = f"Tu carrito: {len(rows)} productos · S/ {totals.total:.2f}"
+        texto = _cart_count_text(len(rows), totals.total)
         notices = list(totals.notices)
         if removed_coupon_notice is not None:
             notices.append(removed_coupon_notice)
@@ -898,7 +910,8 @@ class ManageCartUseCase:
         verdict = next((row for row in verdicts if row.get("sku") == sku), None)
         quantity = self._stock.check_quantity((verdict or {}).get("result"))
         if not quantity.ok:
-            raise CartError(quantity.code, f"sku {sku} lacks stock for {total}")
+            raise CartError(quantity.code, _insufficient_stock_text(total),
+                            {"cantidad_solicitada": total})
         return quantity.message or projection.message
 
     async def _sell_checks(
@@ -1092,9 +1105,13 @@ class ManageCartUseCase:
 
     @classmethod
     def _variant_required_error(
-        cls, detail: dict[str, Any], variant: dict[str, Any]
+        cls, detail: dict[str, Any], variant: dict[str, Any], quantity: int = 1
     ) -> CartError:
-        """Build the VARIANTE_REQUERIDA error with product identity for the selector."""
+        """Build the VARIANTE_REQUERIDA error with product identity for the selector.
+
+        `cantidad` travels with the selector so the add that completes the
+        variant keeps the quantity the customer asked for (issue #382).
+        """
         raw_name = detail.get("name")
         product_name = raw_name.strip() if isinstance(raw_name, str) else ""
         faltantes = variant["faltantes"]
@@ -1113,6 +1130,7 @@ class ManageCartUseCase:
                 "image": cls._main_image(detail),
                 "faltantes": faltantes,
                 "seleccion": variant.get("seleccion", {}),
+                "cantidad": quantity,
             },
         )
 
@@ -1150,3 +1168,22 @@ class ManageCartUseCase:
         if isinstance(exc, ModuleUnavailableError):
             return CartError("SERVICIO_NO_DISPONIBLE", exc.module)
         return CartError("SERVICIO_NO_DISPONIBLE", GENERIC_UNAVAILABLE_TEXT)
+
+
+def _cart_count_text(lines: int, total) -> str:
+    """"Tu carrito: 1 producto · S/ 249.90" (SPEC-11), singular for one line."""
+    noun = "producto" if lines == 1 else "productos"
+    return f"Tu carrito: {lines} {noun} · S/ {float(total):.2f}"
+
+
+def _insufficient_stock_text(total: int) -> str:
+    """Customer-facing stock rejection (#391).
+
+    Productos only answers SUFICIENTE/INSUFICIENTE for the requested quantity,
+    never the units left (SPEC-10, A16/A17), so the text cannot promise a
+    number: it says so and offers trying with fewer units.
+    """
+    if total <= 1:
+        return "No hay stock suficiente para agregar este producto ahora."
+    return (f"No hay stock suficiente para {total} unidades. No podemos ver cuántas "
+            "quedan; prueba con menos unidades.")

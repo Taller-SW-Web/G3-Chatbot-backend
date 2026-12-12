@@ -1,5 +1,6 @@
 """Cart use case flows (SPEC-11, SPEC-10). Fakes only: no network, no database."""
 import logging
+import re
 import uuid
 from decimal import Decimal
 
@@ -181,6 +182,31 @@ async def test_customer_cannot_touch_a_foreign_conversation():
 
 
 @pytest.mark.asyncio
+async def test_add_confirmation_puts_variant_before_price_and_cart_on_its_own_line():
+    """"Agregué X (42 / negro) · S/ …." then a blank line and the cart summary (#390)."""
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", size="42", color="negro")
+    added, summary = result["texto"].split("\n\n")
+    assert re.fullmatch(r"Agregué Nike Revolution 7 \(42 / negro\) · S/ \d+\.\d{2}\.", added)
+    assert re.fullmatch(r"Tu carrito: 1 producto · S/ \d+\.\d{2}", summary)
+
+
+@pytest.mark.asyncio
+async def test_add_confirmation_states_the_quantity_and_unit_price():
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", size="42", color="negro",
+        quantity=2)
+    added = result["texto"].split("\n\n")[0]
+    assert re.fullmatch(r"Agregué 2 × Nike Revolution 7 \(42 / negro\) · S/ \d+\.\d{2} c/u\.", added)
+
+
+@pytest.mark.asyncio
 async def test_add_requires_variant_when_attributes_are_missing():
     """POST without talla/color on a variant product asks for the selector."""
     cart_uc, conversations = make_cart_use_case(
@@ -201,6 +227,36 @@ async def test_add_requires_variant_when_attributes_are_missing():
     )
     assert set(datos["faltantes"]) == {"talla", "color"}
     assert datos["seleccion"] == {}
+
+
+@pytest.mark.asyncio
+async def test_add_selector_keeps_requested_quantity():
+    """"añade 2" without a variant: the selector carries the 2 to the final add (#382)."""
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", quantity=2)
+    assert result["requiere_variante"] is True
+    assert result["cantidad"] == 2
+    assert result["bloques"][0]["datos"]["cantidad"] == 2
+
+    done = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", size="42",
+        color="negro", quantity=result["bloques"][0]["datos"]["cantidad"])
+    lineas = done["bloques"][0]["datos"]["lineas"]
+    assert [linea["cantidad"] for linea in lineas] == [2]
+
+
+@pytest.mark.asyncio
+async def test_add_selector_defaults_quantity_to_one():
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001")
+    assert result["cantidad"] == 1
+    assert result["bloques"][0]["datos"]["cantidad"] == 1
 
 
 @pytest.mark.asyncio
@@ -640,3 +696,44 @@ async def test_add_logs_inventory_failures_with_module_status_and_correlation(ca
     assert "status=503" in message
     assert "code=MODULO_NO_DISPONIBLE" in message
     assert f"correlation_id={correlation_id}" in message
+
+
+@pytest.mark.asyncio
+async def test_insufficient_stock_explains_without_quantities():
+    """#391: Spanish customer text, no stock count, offers fewer units."""
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+
+    async def insufficient(lines, **_):
+        return [{"sku": line["sku"], "requested_quantity": line["quantity"],
+                 "result": "INSUFICIENTE"} for line in lines]
+
+    cart_uc._inventory.verify_quantities = insufficient
+    with pytest.raises(CartError) as error:
+        await cart_uc.add(make_caller(), CONVERSATION_ID,
+                          sku="NIK-REV7-42-NEG", quantity=5)
+    assert error.value.code == "STOCK_INSUFICIENTE"
+    assert error.value.detail == (
+        "No hay stock suficiente para 5 unidades. No podemos ver cuántas quedan; "
+        "prueba con menos unidades.")
+    assert error.value.data == {"cantidad_solicitada": 5}
+    assert "sku" not in error.value.detail
+
+    with pytest.raises(CartError) as single:
+        await cart_uc.add(make_caller(), CONVERSATION_ID,
+                          sku="NIK-REV7-42-NEG", quantity=1)
+    assert single.value.detail == "No hay stock suficiente para agregar este producto ahora."
+
+
+@pytest.mark.asyncio
+async def test_quantity_over_cap_explains_the_limit():
+    """#391: asking for 11 states the 10-unit cap before any stock check."""
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    with pytest.raises(CartError) as error:
+        await cart_uc.add(make_caller(), CONVERSATION_ID,
+                          sku="NIK-REV7-42-NEG", quantity=11)
+    assert error.value.code == "LIMITE_CANTIDAD"
+    assert error.value.detail == "El máximo por producto es 10 unidades."
+    assert error.value.data == {"cantidad_solicitada": 11, "cantidad_maxima": 10}
+

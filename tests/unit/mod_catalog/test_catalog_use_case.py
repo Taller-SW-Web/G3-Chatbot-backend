@@ -1,5 +1,6 @@
 """Catalog use case flows (SPEC-06, SPEC-09, SPEC-10). Fakes only: no network, no database."""
 import uuid
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -607,3 +608,36 @@ def test_product_arguments_require_exactly_one_reference():
         ProductArguments()
     with pytest.raises(ValueError):
         ProductArguments(nombre="Nike", productoRef=1)
+
+
+@pytest.mark.asyncio
+async def test_detail_text_summarizes_the_product_in_two_lines():
+    """Not only name and price: sizes, colors and a question to move on (#388)."""
+    catalog = owned_catalog(make_catalog())
+    result = await catalog.detail(ProductArguments(product_id="prod-001"), customer_context())
+
+    first, second = result["texto"].split("\n\n")
+    assert first.startswith("Nike Revolution 7")
+    assert second == "Tallas: 42 y 43 · Colores: negro y blanco. ¿En qué talla lo quieres?"
+
+
+def _summary(**extra):
+    return {"name": "Adidas Duramo SL", "price_text": "S/ 179.90", "availability": "DISPONIBLE",
+            "offer_price": None, "regular_price": None, "variants": [], **extra}
+
+
+@pytest.mark.parametrize(("summary", "expected"), [
+    (_summary(offer_price=Decimal("179.90"), regular_price=Decimal("229.00"), variants=[
+        {"talla": "42", "color": "Negro"}, {"talla": "38", "color": "Negro"}, {"talla": "40", "color": "Negro"}]),
+     "Adidas Duramo SL está en oferta a S/ 179.90 (precio regular S/ 229.00).\n\n"
+     "Tallas: 38, 40 y 42 · Colores: Negro. ¿En qué talla lo quieres?"),
+    (_summary(variants=[{"talla": "M", "color": "Azul"}, {"talla": "S", "color": "Azul"}]),
+     "Adidas Duramo SL: S/ 179.90.\n\nTallas: M y S · Colores: Azul. ¿En qué talla lo quieres?"),
+    (_summary(), "Adidas Duramo SL: S/ 179.90.\n\n¿Lo agrego al carrito?"),
+    (_summary(availability="AGOTADO", variants=[{"talla": "42", "color": None}]),
+     "Adidas Duramo SL: S/ 179.90.\n\nTallas: 42. Ahora está agotado."),
+])
+def test_detail_text_variants(summary, expected):
+    from src.modules.mod_catalog.application.manage_catalog_use_case import ManageCatalogUseCase
+
+    assert ManageCatalogUseCase._detail_text(summary) == expected
