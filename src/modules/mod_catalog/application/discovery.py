@@ -134,8 +134,11 @@ class DiscoveryMixin:
         profile = {**profile, **incoming}
         questions = memory.get("recommendationQuestions", 0)
         football = fold(profile["actividad"]) in {"futbol", "football", "soccer"}
+        outfit = "outfit" in fold(profile.get("uso", "")) or "outfit" in fold(profile["actividad"])
         question = None
-        if football and not profile.get("superficie"):
+        if outfit and not profile.get("genero"):
+            question = ("genero", "¿Para quién es el outfit?", ["Hombre", "Mujer", "Unisex"])
+        elif football and not profile.get("superficie"):
             question = ("superficie", "¿En qué superficie juega?", ["Césped natural", "Sintético", "Losa"])
         elif football and not profile.get("edad") and not profile.get("talla"):
             question = ("talla", "¿Qué talla usa? Puedes escribirla o ver opciones sin afinarla.", [])

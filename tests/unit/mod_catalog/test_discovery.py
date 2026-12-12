@@ -114,6 +114,19 @@ async def test_clarifications_persist_two_max_and_refusal_chip():
 
 
 @pytest.mark.asyncio
+async def test_outfit_asks_gender_before_recommending():
+    uc, ctx = service()
+    result = await uc.recommend(
+        RecommendationArguments(actividad="running", uso="outfit"), ctx
+    )
+    actions = result["bloques"][0]["datos"]["acciones"]
+    assert [action["etiqueta"] for action in actions] == [
+        "Hombre", "Mujer", "Unisex", "Muéstrame opciones",
+    ]
+    assert (await uc._read_memory(uuid.UUID(ctx.conversacion_id)))["recommendationQuestions"] == 1
+
+
+@pytest.mark.asyncio
 async def test_missing_availability_excludes_recommendations_as_partial():
     uc, ctx = service()
     uc._inventory.get_availability = AsyncMock(return_value=[])
