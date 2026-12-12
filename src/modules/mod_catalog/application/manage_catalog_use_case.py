@@ -517,25 +517,32 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 "color": args.color,
             }.items() if value not in (None, "")
         }
+        # Labels are customer actions, never internal filter names (#384).
+        category = (cls._option_name(categories, ("category_id", "categoria_id"), base["categoriaId"])
+                    if "categoriaId" in base else None)
         drops: list[tuple[str, str]] = []
         if "precioMax" in base:
-            drops.append(("precioMax", "Buscar sin precio máximo"))
+            drops.append(("precioMax", f"Ver también las de más de {_soles(base['precioMax'])}"))
         if "marcaId" in base:
             name = cls._option_name(brands, ("brand_id", "marca_id"), base["marcaId"])
-            drops.append(("marcaId", f"Buscar sin la marca {name}" if name else "Buscar sin marca"))
-        if "categoriaId" in base:
-            name = cls._option_name(categories, ("category_id", "categoria_id"), base["categoriaId"])
-            drops.append(("categoriaId", f"Buscar sin la categoría {name}" if name else "Buscar sin categoría"))
+            drops.append(("marcaId", f"Ver otras marcas además de {name}" if name else "Ver todas las marcas"))
+        # Dropping the category the customer asked for only makes sense when
+        # something else narrows the search ("running" in the whole catalog).
+        if "categoriaId" in base and len(base) > 1 + ("orden" in base):
+            drops.append(("categoriaId", f"Buscar “{base['q']}” en todo el catálogo" if "q" in base
+                          else "Ver en todas las categorías"))
         if "precioMin" in base:
-            drops.append(("precioMin", "Buscar sin precio mínimo"))
+            drops.append(("precioMin", f"Ver también las de menos de {_soles(base['precioMin'])}"))
         if "talla" in base:
-            drops.append(("talla", f"Buscar sin la talla {base['talla']}"))
+            drops.append(("talla", "Ver en todas las tallas"))
         if "color" in base:
-            drops.append(("color", f"Buscar sin el color {base['color']}"))
+            drops.append(("color", "Ver en todos los colores"))
         if "soloOfertas" in base:
-            drops.append(("soloOfertas", "Buscar sin limitar a ofertas"))
+            drops.append(("soloOfertas", "Ver también sin oferta"))
         if "q" in base:
-            drops.append(("q", "Quitar la búsqueda por texto"))
+            only_text = len(base) == 1 + ("orden" in base)
+            drops.append(("q", f"Ver todo en {category}" if category
+                          else "Ver todos los productos" if only_text else f"Ver sin “{base['q']}”"))
         return [
             {
                 "id": "BUSCAR_PRODUCTOS",
@@ -1195,6 +1202,11 @@ class ManageCatalogUseCase(DiscoveryMixin):
         # the class, message and traceback stay in the internal log (#255).
         logger.error("Unexpected catalog failure: %s", type(exc).__name__, exc_info=exc)
         return CatalogError("SERVICIO_NO_DISPONIBLE", GENERIC_UNAVAILABLE_TEXT)
+
+
+def _soles(amount: float) -> str:
+    """"S/ 400" for whole amounts, "S/ 399.90" otherwise."""
+    return f"S/ {amount:.0f}" if float(amount).is_integer() else f"S/ {amount:.2f}"
 
 
 def _ordered_values(values) -> list[str]:

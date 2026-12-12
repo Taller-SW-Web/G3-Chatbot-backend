@@ -125,7 +125,7 @@ async def test_empty_results_name_the_removed_text_query_without_dropping_other_
         SearchArguments(q="orbital unicorn"), customer_context(),
     )
     query_action = query_only["bloques"][0]["datos"]["acciones"][0]
-    assert query_action["etiqueta"] == "Quitar la búsqueda por texto"
+    assert query_action["etiqueta"] == "Ver todos los productos"
     assert query_action["payload"] == {}
 
     query_with_filter = await catalog.search(
@@ -133,8 +133,8 @@ async def test_empty_results_name_the_removed_text_query_without_dropping_other_
     )
     actions = query_with_filter["bloques"][0]["datos"]["acciones"]
     assert [action["etiqueta"] for action in actions] == [
-        "Buscar sin precio mínimo",
-        "Quitar la búsqueda por texto",
+        "Ver también las de menos de S/ 100",
+        "Ver sin “orbital unicorn”",
     ]
     assert actions[0]["payload"] == {"q": "orbital unicorn"}
     assert actions[1]["payload"] == {"precioMin": 100.0}
@@ -153,9 +153,9 @@ async def test_empty_results_suggest_up_to_three_normalized_relaxations():
     assert [bloque["tipo"] for bloque in result["bloques"]] == ["ACCIONES_RAPIDAS"]
     acciones = result["bloques"][0]["datos"]["acciones"]
     assert [accion["etiqueta"] for accion in acciones] == [
-        "Buscar sin precio máximo",
-        "Buscar sin la marca Nike",
-        "Buscar sin la categoría Zapatillas",
+        "Ver también las de más de S/ 300",
+        "Ver otras marcas además de Nike",
+        "Ver en todas las categorías",
     ]
     assert all(accion["id"] == "BUSCAR_PRODUCTOS" for accion in acciones)
     assert acciones[0]["payload"] == {
@@ -204,3 +204,35 @@ def test_rest_empty_search_returns_no_items_and_relaxations():
     assert body["items"] == []
     assert body["total"] == 0
     assert "No encontré productos" in body["mensaje"]
+
+
+@pytest.mark.asyncio
+async def test_relaxation_labels_are_customer_actions_not_filter_names():
+    """No "búsqueda por texto", "precio mínimo/máximo" or "categoría" (#384)."""
+    catalog = owned_catalog(make_catalog(products=[]))
+
+    result = await catalog.search(
+        SearchArguments(q="zapatillas rojas", marca="Nike", precioMin=350, precioMax=450),
+        customer_context(),
+    )
+
+    labels = [accion["etiqueta"] for accion in result["bloques"][0]["datos"]["acciones"]]
+    assert labels == [
+        "Ver también las de más de S/ 450",
+        "Ver otras marcas además de Nike",
+        "Buscar “rojas” en todo el catálogo",
+    ]
+    for label in labels:
+        assert not any(word in label.casefold() for word in (
+            "búsqueda por texto", "precio mínimo", "precio máximo", "categoría"))
+
+
+@pytest.mark.asyncio
+async def test_relaxations_never_drop_the_only_category_the_customer_asked_for():
+    catalog = owned_catalog(make_catalog(products=[]))
+
+    result = await catalog.search(SearchArguments(q="zapatillas"), customer_context())
+
+    acciones = [b for b in result["bloques"] if b["tipo"] == "ACCIONES_RAPIDAS"]
+    labels = [a["etiqueta"] for b in acciones for a in b["datos"]["acciones"]]
+    assert "Ver en todas las categorías" not in labels
