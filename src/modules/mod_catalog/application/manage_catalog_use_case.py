@@ -660,12 +660,27 @@ class ManageCatalogUseCase(DiscoveryMixin):
                             unique.append(item)
                     rows = await self._summarize(unique, requested_size=args.talla, requested_color=args.color,
                                                  deadline_at=deadline.when())
-                    if promotions:
-                        await self._apply_promotions(rows, promotions, deadline_at=deadline.when())
-                    incomplete = incomplete or rows.partial
-                    summaries.extend(row for row in rows if row["offer_price"] is not None
-                                     and (not (args.talla or args.color) or row["variants"]))
+                    pricing_rows = [
+                        row for row in rows
+                        if row["offer_price"] is not None
+                        and (not (args.talla or args.color) or row["variants"])
+                    ]
+                    summaries.extend(pricing_rows)
+                    pricing_ids = {id(row) for row in pricing_rows}
                     pages_scanned += 1
+                    if promotions:
+                        remaining = (deadline.when() or 0) - loop.time()
+                        if remaining > 0.6:
+                            await self._apply_promotions(rows, promotions, deadline_at=deadline.when())
+                        else:
+                            incomplete = True
+                    incomplete = incomplete or rows.partial
+                    summaries.extend(
+                        row for row in rows
+                        if id(row) not in pricing_ids
+                        and row["offer_price"] is not None
+                        and (not (args.talla or args.color) or row["variants"])
+                    )
                     total = page.get("total")
                     exhausted = not items or (isinstance(total, int) and number * 10 >= total)
                     if rows.rate_limited:
@@ -735,7 +750,9 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 except Exception:
                     return
 
-        budget = max(0.0, (deadline_at - asyncio.get_running_loop().time()) if deadline_at else 2.0)
+        budget = max(0.0, (deadline_at - asyncio.get_running_loop().time() - 0.5) if deadline_at else 2.0)
+        if budget <= 0:
+            return
         try:
             async with asyncio.timeout(budget):
                 await asyncio.gather(*(evaluate(row, sku) for row, sku in candidates))
