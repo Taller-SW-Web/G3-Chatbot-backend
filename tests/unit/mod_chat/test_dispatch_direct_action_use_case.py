@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -80,6 +81,47 @@ async def test_direct_action_uses_registry_and_persists_tool_and_assistant_histo
     assert messages.rows[0]["result_code"] == "OK"
     assert messages.rows[1]["blocks"] == {"blocks": list(result.blocks)}
     assert conversations.touched == 1 and uow.commits == 1 and uow.rollbacks == 0
+
+
+@pytest.mark.asyncio
+async def test_ver_detalle_producto_returns_blocks_but_does_not_persist_the_ficha():
+    caller = CallerIdentity(anonymous_sid="sid-hash")
+    conversations, messages, uow = FakeConversations(caller), FakeMessages(), FakeUow()
+
+    class Dispatcher:
+        async def despachar(self, action, context, confirmacion_ui=False):
+            return SimpleNamespace(
+                code="OK",
+                data={
+                    "texto": "Adidas Duramo SL: S/ 179.90",
+                    "bloques": [
+                        {"id": "detalle-1", "tipo": "DETALLE_PRODUCTO", "datos": {"producto": {}}}
+                    ],
+                },
+            )
+
+    use_case = DispatchDirectActionUseCase(
+        conversations,
+        messages,
+        uow,
+        Dispatcher(),
+        sanitize_text=lambda text: text,
+    )
+
+    result = await use_case.execute(
+        caller,
+        conversations.id,
+        {"tipo": "VER_DETALLE_PRODUCTO", "payload": {"product_id": "prod-001"}},
+    )
+
+    assert result.code == "OK"
+    assert result.blocks[0]["tipo"] == "DETALLE_PRODUCTO"
+    # The live REST response carries the block; history only keeps the action + text.
+    assert [row["role"] for row in messages.rows] == [MessageRole.TOOL, MessageRole.ASSISTANT]
+    assert messages.rows[0]["tool_name"] == "VER_DETALLE_PRODUCTO"
+    assert messages.rows[1]["text"] == "Adidas Duramo SL: S/ 179.90"
+    assert messages.rows[1]["blocks"] is None
+    assert uow.commits == 1 and uow.rollbacks == 0
 
 
 @pytest.mark.asyncio
