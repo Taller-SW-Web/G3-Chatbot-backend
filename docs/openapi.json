@@ -144,7 +144,6 @@
             "anyOf": [
               {
                 "contentMediaType": "application/octet-stream",
-                "format": "binary",
                 "type": "string"
               },
               {
@@ -183,7 +182,6 @@
         "properties": {
           "archivo": {
             "contentMediaType": "application/octet-stream",
-            "format": "binary",
             "title": "Archivo",
             "type": "string"
           }
@@ -210,7 +208,6 @@
           },
           "file": {
             "contentMediaType": "application/octet-stream",
-            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -2637,6 +2634,11 @@
       },
       "SolicitarOtpOut": {
         "properties": {
+          "canal": {
+            "default": "sms",
+            "title": "Canal",
+            "type": "string"
+          },
           "celularEnmascarado": {
             "title": "Celularenmascarado",
             "type": "string"
@@ -2651,6 +2653,17 @@
               }
             ],
             "title": "Codigo"
+          },
+          "correoEnmascarado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correoenmascarado"
           },
           "enviado": {
             "default": true,

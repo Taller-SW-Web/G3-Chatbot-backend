@@ -45,7 +45,9 @@ Ningún módulo importa `domain/`, `application/` ni `adapters/` de este paquete
 
 - OTP propio de 6 dígitos, TTL 5 min, 3 intentos y 3 envíos por ventana de
   15 min (`PHONE_OTP_*`); el código se guarda solo como HMAC-SHA256.
-- `SimulatedSmsSender` registra el código en dev; con `MODO_QA=true` también
+- `PHONE_OTP_CHANNEL=sms` usa `SimulatedSmsSender` (registra el código en dev);
+  `email` lo manda al correo del perfil con el sender de SPEC-16
+  (`email_otp_notifier`, capability de `mod-orders`). Con `MODO_QA=true` también
   se devuelve en la respuesta para pruebas. Nunca viaja al LLM ni a `message`.
 - La verificación vale solo para el celular exacto de `GET /auth/me`; si el
   cliente lo cambia en Seguridad, se exige verificar de nuevo.

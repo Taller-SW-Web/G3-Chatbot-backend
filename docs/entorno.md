@@ -183,6 +183,21 @@ Los endpoints de diagnóstico (`/health/dependencies`) y las métricas
 (`/metrics`), con sus alertas mínimas, están en
 [observabilidad](operacion/observabilidad.md).
 
+### OTP de celular por correo (`PHONE_OTP_CHANNEL`)
+
+El OTP local de SPEC-04 (verificación del celular) elige el canal con
+`PHONE_OTP_CHANNEL`:
+
+| Valor | Efecto |
+|---|---|
+| `sms` (default) | `SimulatedSmsSender`: solo registra el código en desarrollo; en producción no entrega nada. |
+| `email` | Envía el código al correo del perfil (`GET /auth/me`) con el mismo sender de SPEC-16 (`EMAIL_MODE=api`). |
+
+En producción usar `email` mientras no exista un proveedor SMS real: el código
+llega al correo de la cuenta y nunca viaja al LLM ni a `message`. La respuesta de
+`POST /contacto/celular/solicitar-otp` incluye `canal` y `correoEnmascarado`
+para que la UI muestre el destino correcto.
+
 ### Reloj y tokens de G7
 
 El validador local de tokens aplica un **leeway de 60 s** (`JWT_LEEWAY_SECONDS` en

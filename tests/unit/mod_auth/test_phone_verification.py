@@ -68,11 +68,15 @@ class FakeOtpStore:
 
 
 class FakeSecurity:
-    def __init__(self, phone=PHONE):
+    def __init__(self, phone=PHONE, email="ana@example.com"):
         self.phone = phone
+        self.email = email
 
     async def me(self, holder_token):
-        return {"celular": self.phone}
+        profile = {"celular": self.phone}
+        if self.email:
+            profile["correo"] = self.email
+        return profile
 
 
 class FakeSms:
@@ -81,6 +85,14 @@ class FakeSms:
 
     async def enviar(self, phone, code):
         self.sent.append((phone, code))
+
+
+class FakeEmail:
+    def __init__(self):
+        self.sent = []
+
+    async def enviar(self, destino, code):
+        self.sent.append((destino, code))
 
 
 class FakeVerifications:
@@ -102,10 +114,10 @@ class FakeUow:
         return None
 
 
-def build(clock):
+def build(clock, *, channel="sms", email_notifier=None, profile_email="ana@example.com"):
     store = FakeOtpStore()
     store.now = clock()
-    security = FakeSecurity()
+    security = FakeSecurity(email=profile_email)
     sms = FakeSms()
     verifications = FakeVerifications()
     service = ManagePhoneVerificationUseCase(
@@ -120,6 +132,8 @@ def build(clock):
         max_sends=3,
         send_window_seconds=900,
         modo_qa=True,
+        channel=channel,
+        email_notifier=email_notifier,
         clock=clock,
     )
     return service, store, sms, verifications, security
@@ -214,3 +228,40 @@ async def test_changing_the_phone_invalidates_the_previous_verification():
     with pytest.raises(PhoneVerificationError) as exc:
         await service.verify_otp("token", CUSTOMER, answer["codigo"])
     assert exc.value.code == "CODIGO_VENCIDO"
+
+
+@pytest.mark.asyncio
+async def test_request_otp_by_email_uses_the_profile_address_and_skips_sms():
+    now = datetime.now(timezone.utc)
+    email = FakeEmail()
+    service, _, sms, _, _ = build(lambda: now, channel="email", email_notifier=email)
+
+    answer = await service.request_otp("token", CUSTOMER)
+
+    assert answer["canal"] == "email"
+    assert answer["correoEnmascarado"] == "a*a@example.com"
+    assert email.sent == [("ana@example.com", answer["codigo"])]
+    assert sms.sent == []
+
+
+@pytest.mark.asyncio
+async def test_request_otp_by_email_requires_a_profile_email():
+    now = datetime.now(timezone.utc)
+    service, _, sms, _, _ = build(
+        lambda: now, channel="email", email_notifier=FakeEmail(), profile_email=""
+    )
+
+    with pytest.raises(PhoneVerificationError) as exc:
+        await service.request_otp("token", CUSTOMER)
+    assert (exc.value.code, exc.value.status) == ("CELULAR_NO_DISPONIBLE", 409)
+    assert sms.sent == []
+
+
+@pytest.mark.asyncio
+async def test_request_otp_by_email_without_a_notifier_is_unavailable():
+    now = datetime.now(timezone.utc)
+    service, _, _, _, _ = build(lambda: now, channel="email", email_notifier=None)
+
+    with pytest.raises(PhoneVerificationError) as exc:
+        await service.request_otp("token", CUSTOMER)
+    assert (exc.value.code, exc.value.status) == ("SERVICIO_NO_DISPONIBLE", 503)
