@@ -188,3 +188,48 @@ def test_discount_word_is_not_repeated():
     result = OutputValidator().validar("Tiene un descuento de 20%", montos=[], porcentajes=[])
     assert result.texto == "Tiene un descuento de ese porcentaje"
     assert "descuento de ese descuento" not in result.texto
+
+
+def _row(name, price, price_text):
+    return {
+        "name": name, "price": price, "price_text": price_text,
+        "recommendation_reason": f"{name}, referencia X, descripción cortada a media pala · {price_text}",
+    }
+
+
+def test_recommendations_get_a_short_intro_instead_of_the_product_list():
+    """The cards already list the products: no names, references or cut descriptions (#387)."""
+    rows = [
+        _row("adidas Duramo SL", Decimal("179.90"), "S/ 179.90"),
+        _row("adidas Supernova Rise 3", Decimal("499.00"), "S/ 499.00"),
+        _row("Nike Journey Run", Decimal("429.00"), "S/ 429.00"),
+    ]
+
+    result = OutputValidator().validar_recomendaciones("Opciones: Duramo a S/ 99", productos=rows)
+
+    assert result.texto == "Te dejo 3 opciones para ti, desde S/ 179.90. Toca una para ver tallas y detalles."
+    assert result.corregido is True
+    assert "referencia" not in result.texto and "Duramo" not in result.texto
+
+
+def test_single_recommendation_names_its_price():
+    rows = [_row("Nike Pegasus 41", "499.90", "S/ 499.90")]
+
+    result = OutputValidator().validar_recomendaciones("", productos=rows)
+
+    assert result.texto == "Te dejo una opción para ti, a S/ 499.90. Tócala para ver tallas y detalles."
+
+
+def test_recommendation_intro_omits_the_price_when_no_row_has_one():
+    rows = [_row("A", None, "Precio no disponible"), _row("B", None, "Precio no disponible")]
+
+    result = OutputValidator().validar_recomendaciones("", productos=rows)
+
+    assert result.texto == "Te dejo 2 opciones para ti. Toca una para ver tallas y detalles."
+
+
+def test_recommendation_text_is_untouched_without_products():
+    result = OutputValidator().validar_recomendaciones("Hola", productos=[])
+
+    assert result.texto == "Hola"
+    assert result.corregido is False

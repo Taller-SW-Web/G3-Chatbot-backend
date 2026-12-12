@@ -139,10 +139,15 @@ def _is_filter_echo(match: re.Match[str]) -> bool:
 
 class OutputValidator:
     def validar_recomendaciones(self, texto: str, *, productos: list[dict]) -> ValidatedOutput:
-        """Replace model-authored factual reasons with server-derived evidence."""
+        """Replace model-authored factual reasons with a short server-derived intro.
+
+        The carousel cards already show name, price and availability, so the
+        text does not repeat them product by product (issue #387): it states how
+        many options there are and the lowest price, both read from the rows.
+        """
         if not productos:
             return ValidatedOutput(texto, False)
-        safe = "Opciones para ti: " + "; ".join(row["recommendation_reason"] for row in productos)
+        safe = _recommendation_intro(productos)
         return ValidatedOutput(safe, safe != texto)
 
     def validar(
@@ -199,3 +204,18 @@ class OutputValidator:
         texto = _AMOUNT.sub(importe, texto)
         texto = _PERCENT.sub(porcentaje, texto)
         return ValidatedOutput(texto, corregido)
+
+
+def _recommendation_intro(productos: list[dict]) -> str:
+    """"Te dejo 5 opciones, desde S/ 179.90." with the cheapest priced row."""
+    priced = [
+        row for row in productos
+        if row.get("price") is not None and isinstance(row.get("price_text"), str)
+    ]
+    cheapest = min(priced, key=lambda row: Decimal(str(row["price"])), default=None)
+    count = len(productos)
+    if count == 1:
+        price = f", a {cheapest['price_text']}" if cheapest else ""
+        return f"Te dejo una opción para ti{price}. Tócala para ver tallas y detalles."
+    price = f", desde {cheapest['price_text']}" if cheapest else ""
+    return f"Te dejo {count} opciones para ti{price}. Toca una para ver tallas y detalles."
