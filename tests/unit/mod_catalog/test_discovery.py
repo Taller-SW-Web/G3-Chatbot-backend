@@ -427,6 +427,17 @@ async def test_activity_without_resolvable_type_searches_only_main_category(tipo
 
 
 @pytest.mark.asyncio
+async def test_activity_with_empty_main_category_falls_back_to_its_other_categories():
+    # "gym": main category Polos has nothing for "gimnasio"; never answer empty when the
+    # activity's other categories have stock.
+    uc, ctx, searched = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad="gym"), ctx)
+    ids = [row["product_id"] for row in result["bloques"][0]["datos"]["productos"]]
+    assert searched[0] == "cat-polos" and "cat-zapatillas" in searched[1:]
+    assert ids and all(i.startswith("z") for i in ids)
+
+
+@pytest.mark.asyncio
 async def test_outfit_keeps_activity_categories():
     uc, ctx, searched = _typed_catalog()
     await uc.recommend(RecommendationArguments(actividad="gym", uso="outfit", genero="Mujer"), ctx)

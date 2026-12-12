@@ -241,6 +241,14 @@ class DiscoveryMixin:
         pages = await asyncio.gather(*(self._catalog.search_products(category_id=category_id,
             q=queries[index], size=10) for index, category_id in enumerate(searched)),
             return_exceptions=True)
+        fallback = category_ids[1:3]
+        if (not requested and not self._is_outfit(profile) and fallback
+                and not any(not isinstance(page, Exception) and page.get("items") for page in pages)):
+            # The main category had nothing for this activity ("gym" + Polos): use the
+            # activity's other categories, without the activity word, instead of an empty answer.
+            searched, queries = fallback, [None] * len(fallback)
+            pages = await asyncio.gather(*(self._catalog.search_products(category_id=category_id,
+                q=None, size=10) for category_id in fallback), return_exceptions=True)
         errors = [page for page in pages if isinstance(page, Exception)]
         rate_limit = next((error for error in errors if getattr(error, "status", None) == 429), None)
         if rate_limit is not None:
