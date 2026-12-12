@@ -3,10 +3,14 @@ _transform: true
 
 # Kong OSS DB-less declarative configuration (ADR-0031, H5-G2 & H5-G3).
 # BACKEND_UPSTREAM_URL is rendered at startup by gateway/entrypoint.sh.
+# Every entity carries the tag `g3-chatbot`: decK runs with `--select-tag g3-chatbot`
+# so entities managed only in Konnect (key-auth plugin, consumer, credential) are
+# never deleted by a sync (backend#364).
 # Perimeter rate-limiting acts as defense in depth while FastAPI keeps
 # `rate_limiter.py` and its `application/problem+json` contract intact.
 services:
   - name: chatbot-backend
+    tags: [g3-chatbot]
     url: ${BACKEND_UPSTREAM_URL}
     connect_timeout: 10000
     write_timeout: 60000
@@ -14,6 +18,7 @@ services:
     retries: 2
     routes:
       - name: chatbot-health
+        tags: [g3-chatbot]
         paths:
           - /health
         methods:
@@ -22,6 +27,7 @@ services:
 
       # H5-G3: publish OpenAPI schema and interactive docs through the gateway.
       - name: chatbot-openapi
+        tags: [g3-chatbot]
         paths:
           - /openapi.json
           - /docs
@@ -31,6 +37,7 @@ services:
         strip_path: false
         plugins:
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 60
               policy: local
@@ -39,6 +46,7 @@ services:
 
       # ADR-0021 & ADR-0031: disable response buffering so SSE tokens stream live.
       - name: chatbot-chat-sse
+        tags: [g3-chatbot]
         paths:
           - ~/api/v1/chat/conversaciones/[^/]+/mensajes$
         methods:
@@ -48,10 +56,12 @@ services:
         regex_priority: 200
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 1
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 25
               policy: local
@@ -61,6 +71,7 @@ services:
       # SPEC-21 & SPEC-23: allow up to 6 MB for image attachments and return evidence
       # (1 MB extra margin over the 5 MB backend file limit for multipart overhead).
       - name: chatbot-uploads
+        tags: [g3-chatbot]
         paths:
           - ~/api/v1/chat/conversaciones/[^/]+/adjuntos$
           - ~/api/v1/evidencias$
@@ -70,10 +81,12 @@ services:
         regex_priority: 150
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 6
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 15
               policy: local
@@ -81,6 +94,7 @@ services:
               hide_client_headers: false
 
       - name: chatbot-chat-reaction
+        tags: [g3-chatbot]
         paths:
           - ~/api/v1/mensajes/[^/]+/reaccion$
         methods:
@@ -89,10 +103,12 @@ services:
         regex_priority: 140
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 1
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 35
               policy: local
@@ -100,6 +116,7 @@ services:
               hide_client_headers: false
 
       - name: chatbot-auth-login
+        tags: [g3-chatbot]
         paths:
           - /api/v1/sesion/login
         methods:
@@ -107,10 +124,12 @@ services:
         strip_path: false
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 1
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 15
               policy: local
@@ -118,6 +137,7 @@ services:
               hide_client_headers: false
 
       - name: chatbot-auth-register
+        tags: [g3-chatbot]
         paths:
           - /api/v1/sesion/registro
         methods:
@@ -125,10 +145,12 @@ services:
         strip_path: false
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 1
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 5
               hour: 30
@@ -137,6 +159,7 @@ services:
               hide_client_headers: false
 
       - name: chatbot-chat-suggestions
+        tags: [g3-chatbot]
         paths:
           - /api/v1/sugerencias
         methods:
@@ -144,10 +167,12 @@ services:
         strip_path: false
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 1
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               hour: 10
               policy: local
@@ -155,15 +180,18 @@ services:
               hide_client_headers: false
 
       - name: chatbot-api-v1
+        tags: [g3-chatbot]
         paths:
           - /api/v1
         strip_path: false
         plugins:
           - name: request-size-limiting
+            tags: [g3-chatbot]
             config:
               allowed_payload_size: 1
               size_unit: megabytes
           - name: rate-limiting
+            tags: [g3-chatbot]
             config:
               minute: 120
               policy: local
@@ -172,12 +200,14 @@ services:
 
 plugins:
   - name: correlation-id
+    tags: [g3-chatbot]
     config:
       header_name: X-Request-ID
       generator: uuid#counter
       echo_downstream: true
 
   - name: response-transformer
+    tags: [g3-chatbot]
     config:
       add:
         headers:

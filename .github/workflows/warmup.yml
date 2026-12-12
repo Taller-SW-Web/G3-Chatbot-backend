@@ -45,6 +45,9 @@ jobs:
       - name: Warm the catalog
         id: warm
         continue-on-error: true
+        env:
+          # key-auth del gateway (#364): solo se envía a GATEWAY_URL.
+          GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
         run: |
           python3 scripts/ci/production_checks.py verify \
             --mode monitor \
