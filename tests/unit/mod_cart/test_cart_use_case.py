@@ -204,6 +204,36 @@ async def test_add_requires_variant_when_attributes_are_missing():
 
 
 @pytest.mark.asyncio
+async def test_add_selector_keeps_requested_quantity():
+    """"añade 2" without a variant: the selector carries the 2 to the final add (#382)."""
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", quantity=2)
+    assert result["requiere_variante"] is True
+    assert result["cantidad"] == 2
+    assert result["bloques"][0]["datos"]["cantidad"] == 2
+
+    done = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", size="42",
+        color="negro", quantity=result["bloques"][0]["datos"]["cantidad"])
+    lineas = done["bloques"][0]["datos"]["lineas"]
+    assert [linea["cantidad"] for linea in lineas] == [2]
+
+
+@pytest.mark.asyncio
+async def test_add_selector_defaults_quantity_to_one():
+    cart_uc, conversations = make_cart_use_case(
+        {"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001")
+    assert result["cantidad"] == 1
+    assert result["bloques"][0]["datos"]["cantidad"] == 1
+
+
+@pytest.mark.asyncio
 async def test_add_selector_keeps_known_size():
     cart_uc, conversations = make_cart_use_case(
         {"NIK-REV7-42-NEG": "DISPONIBLE"})
