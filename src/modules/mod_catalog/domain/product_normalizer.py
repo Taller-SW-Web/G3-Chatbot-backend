@@ -59,14 +59,38 @@ DEFAULT_SYNONYMS: dict[str, tuple[str, ...]] = {
     "tachos": ("Fútbol", "Zapatillas"),
     "fulbito": ("Fútbol", "Zapatillas"),
     "zapatillas de fulbito": ("Fútbol", "Zapatillas"),
-    "polo": ("Ropa", "Polos"),
-    "polos": ("Ropa", "Polos"),
-    "remera": ("Ropa", "Polos"),
-    "remeras": ("Ropa", "Polos"),
-    "camiseta": ("Ropa", "Polos"),
-    "camisetas": ("Ropa", "Polos"),
-    "buzo": ("Ropa", "Polos"),
-    "buzos": ("Ropa", "Polos"),
+    # Garments live in the G6 leaf Entrenamiento (child of the root Ropa, which
+    # Productos does not expand: filtering by Ropa returns nothing, issue #383).
+    "ropa": ("Entrenamiento", "Polos"),
+    "ropa deportiva": ("Entrenamiento", "Polos"),
+    "prenda": ("Entrenamiento", "Polos"),
+    "prendas": ("Entrenamiento", "Polos"),
+    "polo": ("Entrenamiento", "Polos"),
+    "polos": ("Entrenamiento", "Polos"),
+    "polera": ("Entrenamiento", "Polos"),
+    "poleras": ("Entrenamiento", "Polos"),
+    "remera": ("Entrenamiento", "Polos"),
+    "remeras": ("Entrenamiento", "Polos"),
+    "camiseta": ("Entrenamiento", "Polos"),
+    "camisetas": ("Entrenamiento", "Polos"),
+    "camisa": ("Entrenamiento", "Polos"),
+    "camisas": ("Entrenamiento", "Polos"),
+    "jersey": ("Entrenamiento", "Polos"),
+    "buzo": ("Entrenamiento", "Polos"),
+    "buzos": ("Entrenamiento", "Polos"),
+    "short": ("Entrenamiento", "Polos"),
+    "shorts": ("Entrenamiento", "Polos"),
+    "pantaloneta": ("Entrenamiento", "Polos"),
+    "pantalonetas": ("Entrenamiento", "Polos"),
+    "media": ("Medias deportivas",),
+    "medias": ("Medias deportivas",),
+    "medias deportivas": ("Medias deportivas",),
+    "calcetin": ("Medias deportivas",),
+    "calcetines": ("Medias deportivas",),
+    "pelota": ("Balones",),
+    "pelotas": ("Balones",),
+    "balon": ("Balones",),
+    "balones": ("Balones",),
     "mochila": ("Equipamiento y Accesorios", "Mochilas y morrales"),
     "mochilas": ("Equipamiento y Accesorios", "Mochilas y morrales"),
     "morral": ("Equipamiento y Accesorios", "Mochilas y morrales"),
@@ -248,6 +272,14 @@ class ProductNormalizer:
         remaining = [token for token in remaining if token not in DISTANCE_FILLERS]
         return " ".join(remaining) or None, category_id
 
+    @staticmethod
+    def _is_parent(option: dict, options: list[dict]) -> bool:
+        """True when another option names it as `parent_id` (G6 `GET /categorias`)."""
+        option_id = option.get("category_id") or option.get("categoria_id")
+        return option_id is not None and any(
+            other.get("parent_id") == option_id for other in options
+        )
+
     def _match(self, text: str, options: list[dict], *, fuzzy: bool = True) -> dict | None:
         """Exact name, then synonym candidates, then (optionally) similarity.
 
@@ -255,13 +287,20 @@ class ProductNormalizer:
         fallback; a candidate that is not in the current catalog is skipped.
         """
         folded = _key(text)
-        for option in options:
-            if _key(str(option.get("name", ""))) == folded:
-                return option
+        exact = next(
+            (option for option in options if _key(str(option.get("name", ""))) == folded),
+            None,
+        )
+        if exact is not None and not self._is_parent(exact, options):
+            return exact
+        # A parent category ("Ropa") matches no product in Productos, which does
+        # not expand subcategories: its synonym names the leaf that holds them.
         for canonical in self._synonyms.get(folded, ()):
             for option in options:
                 if _key(str(option.get("name", ""))) == _key(canonical):
                     return option
+        if exact is not None:
+            return exact
         if not fuzzy:
             return None
         best: dict | None = None

@@ -649,7 +649,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
             extras = []  # Merchandising cannot break a successful detail read.
         return {
             "code": "OK",
-            "texto": f"{summary['name']}: {summary['price_text']}",
+            "texto": self._detail_text(summary),
             "bloques": [{
                 "id": uuid.uuid4().hex,
                 "tipo": "DETALLE_PRODUCTO",
@@ -1008,6 +1008,35 @@ class ManageCatalogUseCase(DiscoveryMixin):
         }
 
     @staticmethod
+    def _detail_text(summary: dict[str, Any]) -> str:
+        """Two-line summary for the detail (SPEC-09 Req. 3), only from tool data.
+
+        Line 1: name and price, with the regular price when there is an offer.
+        Line 2: sizes and colors from the variants and a question to move on
+        (issue #388). Nothing comes from the LLM or the catalog description.
+        """
+        name, price_text = summary["name"], summary["price_text"]
+        offer, regular = summary.get("offer_price"), summary.get("regular_price")
+        if offer is not None and regular is not None and Decimal(str(regular)) > Decimal(str(offer)):
+            first = f"{name} está en oferta a {price_text} (precio regular S/ {Decimal(str(regular)):.2f})."
+        else:
+            first = f"{name}: {price_text}."
+        variants = summary.get("variants") or []
+        sizes = _ordered_values(variant.get("talla") for variant in variants)
+        colors = _ordered_values(variant.get("color") for variant in variants)
+        facts = [label + _spanish_list(values) for label, values in
+                 (("Tallas: ", sizes), ("Colores: ", colors)) if values]
+        if summary.get("availability") == "AGOTADO":
+            question = "Ahora está agotado."
+        elif sizes:
+            question = "¿En qué talla lo quieres?"
+        else:
+            question = "¿Lo agrego al carrito?"
+        second = " · ".join(facts) + ". " + question if facts else question
+        # Blank line: the chat renders Markdown, where a single newline is a space.
+        return f"{first}\n\n{second}"
+
+    @staticmethod
     def _detail_extras(data: dict, summary: dict[str, Any]) -> dict[str, Any]:
         """Full description, gallery and characteristics for SPEC-09 detail.
 
@@ -1178,3 +1207,17 @@ class ManageCatalogUseCase(DiscoveryMixin):
 def _soles(amount: float) -> str:
     """"S/ 400" for whole amounts, "S/ 399.90" otherwise."""
     return f"S/ {amount:.0f}" if float(amount).is_integer() else f"S/ {amount:.2f}"
+
+
+def _ordered_values(values) -> list[str]:
+    """Unique non-empty values; numeric sizes go from smallest to largest."""
+    unique = list(dict.fromkeys(str(value).strip() for value in values if value and str(value).strip()))
+    try:
+        return sorted(unique, key=lambda value: Decimal(value.replace(",", ".")))
+    except ArithmeticError:
+        return unique
+
+
+def _spanish_list(values: list[str]) -> str:
+    """"38, 40 y 42"."""
+    return values[0] if len(values) == 1 else f"{', '.join(values[:-1])} y {values[-1]}"
