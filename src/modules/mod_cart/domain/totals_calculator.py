@@ -9,6 +9,9 @@ decimals happens only when presenting.
 from dataclasses import dataclass
 from decimal import Decimal
 
+# Name of a discount Productos reports without a promotion name (price offers).
+UNNAMED_DISCOUNT = "Ofertas"
+
 
 @dataclass(frozen=True)
 class PricedLine:
@@ -71,9 +74,10 @@ class TotalsCalculator:
                 names = promotion_names or {}
                 discounts.append({
                     "promotion_id": promotion_id,
-                    "name": names.get(str(promotion_id), "Descuento")
-                    if promotion_id else "Descuento",
+                    "name": names.get(str(promotion_id), UNNAMED_DISCOUNT)
+                    if promotion_id else UNNAMED_DISCOUNT,
                     "amount": discount_total,
+                    "tipo": "PROMOCION",
                 })
         shipping_cost = _money(shipping) if shipping is not None else None
         total = subtotal - discount_total + (shipping_cost or Decimal("0"))

@@ -263,7 +263,7 @@ async def test_cart_expired_offer_notice_and_authoritative_evaluation():
     data = result["bloques"][0]["datos"]
     assert data["total"] == 289.9 and data["promotion_reason"] == "Campaña aplicada"
     assert any("La oferta de" in notice and "299.90" in notice for notice in data["avisos"])
-    assert data["descuentos"][0]["nombre"] == "Descuento"
+    assert data["descuentos"][0]["nombre"] == "Ofertas"
 
 
 @pytest.mark.asyncio

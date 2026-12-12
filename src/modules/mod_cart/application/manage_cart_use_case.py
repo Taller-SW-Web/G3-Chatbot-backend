@@ -10,6 +10,7 @@ repositories (`CartRepository`, `CartItemRepository`) build the rows and
 translate driver errors into `StaleCartError`/`CartConflictError`.
 """
 import asyncio
+import dataclasses
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -247,7 +248,7 @@ class ManageCartUseCase:
             "texto": f"Cupón {codigo} aplicado. {view['texto']}",
             "cupon": {
                 "codigo": codigo,
-                "descuento": float(evaluacion.get("discount_amount") or 0),
+                "descuento": float(_coupon_savings(evaluacion, sin_cupon)),
                 "moneda": "PEN",
                 "promocionId": evaluacion.get("promotion_id"),
             },
@@ -557,16 +558,25 @@ class ManageCartUseCase:
                 available=is_available,
             ))
         sellable_rows = [row for row, line in zip(rows, priced, strict=True) if line.available]
-        if sellable_rows:
+        codigo_efectivo = (
+            cart.coupon_code if coupon_code is _COUPON_SIN_CAMBIAR else coupon_code
+        )
+        sin_cupon: dict | None = None
+        sin_cupon_ok = False
+        if sellable_rows and codigo_efectivo:
+            # The coupon's own savings are (with coupon) - (without coupon): both
+            # come from Productos, evaluated together (SPEC-13).
+            (evaluation, promotions_ok), (sin_cupon, sin_cupon_ok) = await asyncio.gather(
+                self._evaluate(cart, sellable_rows, coupon_code=coupon_code),
+                self._evaluate(cart, sellable_rows, coupon_code=None),
+            )
+        elif sellable_rows:
             evaluation, promotions_ok = await self._evaluate(
                 cart, sellable_rows, coupon_code=coupon_code
             )
         else:
             evaluation, promotions_ok = None, True
 
-        codigo_efectivo = (
-            cart.coupon_code if coupon_code is _COUPON_SIN_CAMBIAR else coupon_code
-        )
         removed_coupon_notice: str | None = None
         if (
             codigo_efectivo
@@ -585,20 +595,33 @@ class ManageCartUseCase:
                     f"Quitamos el cupón {codigo_efectivo} porque ya no es válido"
                 )
             codigo_efectivo = None
-            # Re-evaluate without coupon so automatic promotions are not suppressed.
+            # Automatic promotions are not suppressed: use the evaluation without coupon.
             if sellable_rows:
-                evaluation, promotions_ok = await self._evaluate(
-                    cart, sellable_rows, coupon_code=None
-                )
+                evaluation, promotions_ok = sin_cupon, sin_cupon_ok
 
         # No campaign lookup is needed when no campaign was applied. Preserve
         # every authoritative evaluated discount; only its display name is optional.
-        names = await self._promotion_names() if evaluation and evaluation.get("promotion_id") else {}
-        if codigo_efectivo and evaluation and evaluation.get("promotion_id"):
-            names[str(evaluation["promotion_id"])] = f"Cupón {codigo_efectivo}"
+        coupon_split = bool(
+            codigo_efectivo and promotions_ok and evaluation is not None
+            and sin_cupon_ok and sin_cupon is not None
+        )
+        promo_ids = [e for e in (evaluation, sin_cupon if coupon_split else None)
+                     if e and e.get("promotion_id")]
+        names = await self._promotion_names() if promo_ids else {}
+        coupon_name = f"Cupón {codigo_efectivo}" if codigo_efectivo else None
+        if coupon_name and evaluation and evaluation.get("promotion_id") and not coupon_split:
+            names[str(evaluation["promotion_id"])] = coupon_name
         totals = self._totals.calculate(
             priced, evaluation=evaluation, promotion_names=names
         )
+        if coupon_split and coupon_name:
+            totals = self._split_coupon_discount(
+                totals, priced, evaluation, sin_cupon, names, coupon_name
+            )
+        elif coupon_name and totals.discounts:
+            totals = dataclasses.replace(totals, discounts=tuple(
+                {**d, "tipo": "CUPON"} for d in totals.discounts
+            ))
         # `unit_price_ref` is the last price the customer saw (modelo-datos):
         # refresh it here so the checkout compares against the same prices this
         # view just showed. `previous_price` above keeps the change notice.
@@ -613,7 +636,8 @@ class ManageCartUseCase:
         await self._carts.set_totals(cart.id, {
             "subtotal": str(totals.subtotal),
             "descuentos": [
-                {"name": d["name"], "amount": str(d["amount"])} for d in totals.discounts
+                {"name": d["name"], "amount": str(d["amount"]), "tipo": d.get("tipo", "PROMOCION")}
+                for d in totals.discounts
             ],
             "total": str(totals.total),
             # The checkout must know whether this snapshot could evaluate
@@ -678,7 +702,11 @@ class ManageCartUseCase:
                     "lineas": lines_out,
                     "subtotal": float(totals.subtotal),
                     "descuentos": [
-                        {"nombre": d["name"], "monto": float(d["amount"])}
+                        {
+                            "nombre": d["name"],
+                            "monto": float(d["amount"]),
+                            "tipo": d.get("tipo", "PROMOCION"),
+                        }
                         for d in totals.discounts
                     ],
                     "costoEnvio": None,
@@ -1072,6 +1100,31 @@ class ManageCartUseCase:
             )
             return None, False
 
+    def _split_coupon_discount(self, totals, priced, evaluation, sin_cupon, names, coupon_name):
+        """Offers/promotions (without coupon) plus the coupon's own savings.
+
+        The entries add up to the single discount Productos computed with the
+        coupon, so `total` does not move. If the coupon adds nothing, only the
+        promotions/offers remain. If the figures are inconsistent, the single
+        entry is kept as the coupon.
+        """
+        gained = _coupon_savings(evaluation, sin_cupon)
+        base = self._totals.calculate(priced, evaluation=sin_cupon, promotion_names=names)
+        if gained <= 0:
+            return dataclasses.replace(totals, discounts=base.discounts)
+        if base.discount_total + gained != totals.discount_total:
+            single = tuple(
+                {**d, "name": coupon_name, "tipo": "CUPON"} for d in totals.discounts
+            )
+            return dataclasses.replace(totals, discounts=single)
+        coupon_entry = {
+            "promotion_id": evaluation.get("promotion_id"),
+            "name": coupon_name,
+            "amount": gained,
+            "tipo": "CUPON",
+        }
+        return dataclasses.replace(totals, discounts=(*base.discounts, coupon_entry))
+
     async def _promotion_names(self) -> dict[str, str]:
         try:
             rows = await self._catalog.list_promotions()
@@ -1327,6 +1380,14 @@ def _coupon_rejection(with_coupon: dict, without_coupon: dict) -> str | None:
         amount(without_coupon.get("discount_amount")) or Decimal("0")
     )
     return None if gained > 0 else "NO_COMBINABLE"
+
+
+def _coupon_savings(with_coupon: dict, without_coupon: dict | None) -> Decimal:
+    """Savings the coupon itself adds: discount with coupon minus without it."""
+    zero = Decimal("0")
+    with_amount = amount(with_coupon.get("discount_amount")) or zero
+    without_amount = amount((without_coupon or {}).get("discount_amount")) or zero
+    return max(with_amount - without_amount, zero)
 
 
 def _coupon_rejection_text(motivo: str) -> str:

@@ -57,6 +57,31 @@ un cupón se evalúa el carrito con y sin cupón en paralelo:
 El `detail` es un texto para el cliente ("Tu compra no alcanza el monto mínimo de
 este cupón."), nunca el código crudo. `coupon_applied: false` se sigue aceptando.
 
+### Desglose del descuento
+
+Productos devuelve un único `discount_amount`; el cupón no tiene porcentaje ni
+desglose propio. Con un cupón efectivo, `_cart_view` evalúa con y sin cupón en
+paralelo y arma `descuentos[]` así (el chatbot no calcula promociones):
+
+- entradas del descuento **sin** cupón, `tipo: "PROMOCION"` (el descuento sin
+  nombre de promoción, p. ej. ofertas de precio, se llama `"Ofertas"`);
+- una entrada `{"nombre": "Cupón <CODIGO>", "monto": con − sin, "tipo": "CUPON"}`.
+
+La suma de `monto` es el descuento anterior: `subtotal`, `total` y el snapshot de
+totales no cambian. `cupon.descuento` de `POST /carrito/cupon` es solo el ahorro
+del cupón (con − sin). Si falla la evaluación sin cupón, queda una sola entrada
+`Cupón <CODIGO>` con `tipo: "CUPON"`. Sin cupón, todas las entradas son
+`tipo: "PROMOCION"`. `tipo` es aditivo y opcional; el checkout solo lee `amount`/`monto`.
+
+Ejemplo (Duramo SL, oferta S/ 49.10 + cupón CATALOGO10):
+
+```json
+"descuentos": [
+  {"nombre": "Ofertas", "monto": 49.1, "tipo": "PROMOCION"},
+  {"nombre": "Cupón CATALOGO10", "monto": 17.99, "tipo": "CUPON"}
+]
+```
+
 ## Totales y promociones (SPEC-11 Req. 3)
 
 `_cart_view` es la única fuente de los totales que ve el cliente. Cada vez que
