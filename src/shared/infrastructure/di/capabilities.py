@@ -21,6 +21,8 @@ ATTACHMENT_CLEANUP = "attachment_cleanup"
 CONVERSATION_RETENTION = "conversation_retention"
 POSTVENTA_DRAFT_PURGE = "postventa_draft_purge"
 FEEDBACK_NOTIFIER = "feedback_notifier"
+# Customer OTP e-mail (SPEC-04), owned by mod-orders because it reuses its sender.
+EMAIL_OTP_NOTIFIER = "email_otp_notifier"
 CHECKOUT_EXPIRY = "checkout_expiry"
 
 __all__ = [
@@ -32,6 +34,7 @@ __all__ = [
     "CONVERSATION_CONTEXT",
     "CONVERSATION_RETENTION",
     "DISPATCH_PORT",
+    "EMAIL_OTP_NOTIFIER",
     "FEEDBACK_NOTIFIER",
     "ORDER_CONFIRMATION",
     "OUTBOX_PROCESSOR",

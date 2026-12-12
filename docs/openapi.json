@@ -2656,6 +2656,11 @@
       },
       "SolicitarOtpOut": {
         "properties": {
+          "canal": {
+            "default": "sms",
+            "title": "Canal",
+            "type": "string"
+          },
           "celularEnmascarado": {
             "title": "Celularenmascarado",
             "type": "string"
@@ -2670,6 +2675,17 @@
               }
             ],
             "title": "Codigo"
+          },
+          "correoEnmascarado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correoenmascarado"
           },
           "enviado": {
             "default": true,
