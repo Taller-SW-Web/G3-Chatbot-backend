@@ -74,7 +74,13 @@ Navegador → Vercel (Next.js /api/* via API_PROXY_TARGET)
 
 Antes de cambiar `GATEWAY_MODE=konnect` en Railway, sincronizar las rutas y plugins
 (SSE sin buffering, rate limits y `request-transformer` con `X-Gateway-Secret`) en
-el Control Plane de Konnect usando `gateway/kong.yml.template` como fuente única:
+el Control Plane de Konnect usando `gateway/kong.yml.template` como fuente de las
+rutas y plugins de enrutamiento. Todas las entidades del template llevan la etiqueta
+`g3-chatbot` y `decK` se ejecuta **siempre** con `--select-tag g3-chatbot`: así solo
+gestiona (y solo puede borrar) lo etiquetado, y `key-auth`, el consumer
+`g3-chatbot-frontend` y su credencial, que viven solo en Konnect (subsección «`key-auth` y el consumer» de §2.1), quedan
+invisibles para la sincronización (#364). Nunca ejecutar `deck gateway sync` sin
+`--select-tag`:
 
 ```bash
 export BACKEND_UPSTREAM_URL="http://<servicio-backend>.railway.internal:8000"
@@ -89,6 +95,7 @@ yaml_secret=$(printf '%s' "$GATEWAY_SHARED_SECRET" | sed "s/'/''/g")
 cat <<EOF >> /tmp/konnect-sync.yml
 
   - name: request-transformer
+    tags: [g3-chatbot]
     config:
       remove:
         headers:
@@ -100,9 +107,11 @@ EOF
 
 # Revisar qué cambiará antes de aplicar: el diff debe incluir request-transformer.
 deck gateway diff /tmp/konnect-sync.yml \
+  --select-tag g3-chatbot \
   --konnect-control-plane-name g3-chatbot-prod \
   --konnect-token "$KONNECT_PAT"
 deck gateway sync /tmp/konnect-sync.yml \
+  --select-tag g3-chatbot \
   --konnect-control-plane-name g3-chatbot-prod \
   --konnect-token "$KONNECT_PAT"
 
@@ -110,12 +119,76 @@ deck gateway sync /tmp/konnect-sync.yml \
 rm -f /tmp/konnect-sync.yml
 ```
 
+El diff **no** debe mostrar borrados de `key-auth`, del consumer `g3-chatbot-frontend`
+ni de su credencial. Si aparecen, se omitió `--select-tag` o esas entidades llevan la
+etiqueta `g3-chatbot` por error: detenerse y no sincronizar.
+
 > **Comprobación antes de cambiar `GATEWAY_MODE=konnect`:** en **Gateway Manager →
 > Plugins** debe existir el plugin global `request-transformer` que agrega
 > `X-Gateway-Secret`. Tras el cambio, una petición por el gateway a
 > `/api/v1/catalogo/productos` debe responder `200`; si responde
 > `403 GATEWAY_REQUIRED`, falta el plugin: volver a `GATEWAY_MODE=dbless` (§3.1)
 > y repetir la sincronización.
+
+#### Migración única: etiquetar las entidades ya sincronizadas sin etiquetas
+
+Las entidades que `decK` creó antes de #364 no llevan `g3-chatbot`. Con `--select-tag`
+`decK` solo lee las etiquetadas, por lo que el primer `sync` con el archivo etiquetado
+intentaría **crear** rutas y servicio con nombres que ya existen (verificado: la
+documentación de `decK` confirma el filtrado por etiqueta; **no verificado**: el error
+exacto de Konnect ante nombres duplicados, se asume un conflicto de unicidad o
+entidades duplicadas). Por eso se hace una única vez, antes de cualquier
+`sync --select-tag`:
+
+1. Respaldar el estado actual. El volcado contiene la credencial `key-auth`: tratarlo
+   como secreto y borrarlo al terminar.
+   ```bash
+   deck gateway dump -o /tmp/konnect-backup.yml \
+     --konnect-control-plane-name g3-chatbot-prod --konnect-token "$KONNECT_PAT"
+   ```
+2. Revisar con `deck gateway diff` el archivo etiquetado **sin** `--select-tag`. Debe
+   mostrar solo actualizaciones (la adición de `tags`) de entidades existentes. Aparecerán
+   también borrados de `key-auth`, del consumer y de su credencial porque no están en el
+   archivo: es esperado y el siguiente paso no los ejecuta. Si el diff muestra
+   **creaciones** de rutas, servicio o plugins, los nombres no coinciden: detenerse.
+3. Aplicar con `deck gateway apply` (no `sync`), que por documentación de `decK`
+   "aplica configuración parcial sin borrar entidades existentes":
+   ```bash
+   deck gateway apply /tmp/konnect-sync.yml \
+     --konnect-control-plane-name g3-chatbot-prod --konnect-token "$KONNECT_PAT"
+   ```
+   Se asume (comportamiento estándar de `decK`, no probado contra este Control Plane)
+   que `apply` empareja por nombre y actualiza las entidades existentes añadiéndoles
+   la etiqueta. Alternativa si el diff del paso 2 no es el esperado: etiquetar a mano
+   en **Gateway Manager** el servicio, las rutas y los plugins del template (nunca
+   `key-auth`, el consumer ni la credencial).
+4. Verificar: `deck gateway dump --select-tag g3-chatbot` lista el servicio, las
+   rutas y los plugins, y `deck gateway diff --select-tag g3-chatbot` no muestra
+   cambios ni borrados. Confirmar en Konnect que `key-auth`, el consumer y la credencial
+   siguen presentes y **sin** etiqueta.
+5. A partir de aquí, usar solo `diff`/`sync` con `--select-tag g3-chatbot`.
+
+#### `key-auth` y el consumer: gestión solo en Konnect (fuera de `decK`)
+
+`key-auth` (con `key_names: [apikey]` y `hide_credentials: true`, aplicado a las rutas
+bajo `/api/v1`), el consumer `g3-chatbot-frontend` y su credencial se crean y rotan
+únicamente en **Gateway Manager** del Control Plane `g3-chatbot-prod`, **sin** la
+etiqueta `g3-chatbot`. No se incluyen en `kong.yml.template` ni en el archivo de
+sincronización: la clave no debe quedar en un archivo versionado ni en un volcado de
+`decK`, y rotarla no debe requerir un `sync` completo (ADR-0031, enmienda 2026-12-11).
+Es estado manual: documentar quién lo administra y no recrearlo desde el template.
+
+Orden de rotación de `GATEWAY_API_KEY` (evita una ventana de 401):
+
+1. Generar la clave nueva (>= 32 bytes aleatorios) y guardarla en el gestor de secretos.
+2. Agregar la clave nueva como **segunda** credencial del consumer en Konnect (Kong admite
+   varias credenciales `key-auth` por consumer; ambas valen durante la transición).
+3. Actualizar `GATEWAY_API_KEY` en **Vercel** (frontend, solo servidor) y redesplegar.
+4. Actualizar `GATEWAY_API_KEY` en el servicio **Railway `G3-Chatbot-gateway`** (la usa el
+   rollback DB-less, §3.1) y en el secreto de **GitHub Actions** `GATEWAY_API_KEY` (la
+   usan los checks de producción).
+5. Verificar un catálogo `200` por el gateway y que el smoke vuelve a `ok`.
+6. Eliminar la credencial anterior en Konnect.
 
 Luego publicar `docs/openapi.json` en **Konnect → Dev Portal** y verificar en
 **Gateway Manager → Data Plane Nodes** que el nodo de Railway aparece `Connected`
@@ -158,6 +231,13 @@ Debe responder `HTTP/2 200` con `x-gateway: kong` y `x-request-id`.
 Si hay un incidente con la conectividad hacia Kong Konnect:
 1. En **Railway → `G3-Chatbot-gateway`**, cambiar `GATEWAY_MODE=dbless` y redesplegar.
 2. El contenedor vuelve a leer `gateway/kong.yml.template` localmente con las mismas rutas, SSE y `X-Gateway-Secret`.
+3. **Requisito (#364):** el servicio Railway `G3-Chatbot-gateway` debe tener
+   `GATEWAY_API_KEY` definida con el mismo valor que la credencial del consumer
+   `g3-chatbot-frontend` y el `GATEWAY_API_KEY` del frontend. Con ella, `entrypoint.sh`
+   renderiza `key-auth` en las rutas `/api/v1` y el consumer. Sin ella, `entrypoint.sh`
+   avisa por stderr y el gateway DB-less arranca **sin `key-auth`**: la API queda abierta
+   (el backend sigue protegido solo por `X-Gateway-Secret`). Verificar tras el rollback que
+   una petición a `/api/v1/catalogo/productos` sin `apikey` responde `401`.
 
 ### 3.2 Rollback total del gateway → backend directo
 Si el servicio Kong completo presenta latencia anómala, caídas o problemas de streaming:
