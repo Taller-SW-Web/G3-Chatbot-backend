@@ -159,3 +159,13 @@ def test_add_without_variant_returns_409_problem():
     assert body["product_id"] == "prod-001"
     assert body["name"] == "Nike Revolution 7"
     assert body["image"].startswith("https://")
+    assert body["cantidad"] == 1
+
+
+def test_add_without_variant_keeps_requested_quantity():
+    """The 409 echoes the quantity so the client can retry with it (#382)."""
+    client, _ = make_app()
+    response = client.post("/api/v1/carrito/items",
+                           json={"product_id": "prod-001", "cantidad": 3})
+    assert response.status_code == 409
+    assert response.json()["cantidad"] == 3
