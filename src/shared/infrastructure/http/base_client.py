@@ -129,9 +129,16 @@ class BaseModuleClient:
         path: str,
         correlation_id: str | None = None,
         primary_timeout: float | None = None,
+        fallback_on_status: int | None = None,
         **kwargs,
     ) -> httpx.Response:
-        """`primary_timeout` overrides the budget of the primary attempt only (fallback keeps the default)."""
+        """`primary_timeout` overrides the budget of the primary attempt only (fallback keeps the default).
+
+        `fallback_on_status` retries once on the fallback host when the primary
+        answers that exact status. It exists for gateway routes a proxy does not
+        expose yet (G7 APIM missing the e-mail verification operations, #374);
+        any other 4xx still returns to the caller without a fallback.
+        """
         headers = self._headers(correlation_id, kwargs.pop("headers", None))
         response, error, retryable = await self._send(
             method,
@@ -151,6 +158,21 @@ class BaseModuleClient:
             response, error, _ = await self._send(method, self.fallback_base_url + path, headers, kwargs)
             if error is not None and error.__cause__ is None:
                 error.__cause__ = fallback_error
+        elif (
+            error is None
+            and fallback_on_status is not None
+            and response is not None
+            and response.status_code == fallback_on_status
+            and self.fallback_base_url
+        ):
+            logger.warning(
+                "module=%s primary returned HTTP %s; retrying once on fallback",
+                self.module,
+                fallback_on_status,
+            )
+            response, error, _ = await self._send(
+                method, self.fallback_base_url + path, headers, kwargs
+            )
         if error is not None:
             raise error
         assert response is not None

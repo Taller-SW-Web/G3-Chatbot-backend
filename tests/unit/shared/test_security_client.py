@@ -440,3 +440,59 @@ async def test_register_policy_violation_keeps_rows_without_esperado():
     with pytest.raises(ModuleRequestError) as exc:
         await make_client().register("a@b.pe", "weak", "+51987654321", **NAMES)
     assert exc.value.errors == [{"regla": r} for r in rules]
+
+
+FALLBACK_URL = "http://fallback:4010"
+
+
+def make_client_with_fallback() -> SecurityClient:
+    return SecurityClient(
+        base_url=BASE_URL,
+        fallback_base_url=FALLBACK_URL,
+        timeout_seconds=5.0,
+        service_token_provider=StubServiceTokens(),
+    )
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_verify_email_retries_on_fallback_when_apim_returns_404():
+    """#374: APIM does not expose /auth/verificar-correo; the direct G7 does."""
+    respx.post(f"{BASE_URL}/auth/verificar-correo").mock(return_value=httpx.Response(404))
+    fallback = respx.post(f"{FALLBACK_URL}/auth/verificar-correo").mock(
+        return_value=httpx.Response(204)
+    )
+
+    assert await make_client_with_fallback().verify_email("tok") == {}
+    assert fallback.called
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_resend_verification_retries_on_fallback_when_apim_returns_404():
+    respx.post(f"{BASE_URL}/auth/verificar-correo/reenviar").mock(
+        return_value=httpx.Response(404)
+    )
+    fallback = respx.post(f"{FALLBACK_URL}/auth/verificar-correo/reenviar").mock(
+        return_value=httpx.Response(202)
+    )
+
+    assert await make_client_with_fallback().resend_verification("a@b.pe") == {}
+    assert fallback.called
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_verify_email_does_not_fall_back_on_other_4xx():
+    """Only the APIM-missing-route 404 falls back; an expired link stays a business error."""
+    respx.post(f"{BASE_URL}/auth/verificar-correo").mock(
+        return_value=httpx.Response(410, json={"code": "ENLACE_EXPIRADO"})
+    )
+    fallback = respx.post(f"{FALLBACK_URL}/auth/verificar-correo").mock(
+        return_value=httpx.Response(204)
+    )
+
+    with pytest.raises(ModuleRequestError) as exc:
+        await make_client_with_fallback().verify_email("tok")
+    assert (exc.value.status, exc.value.code) == (410, "ENLACE_EXPIRADO")
+    assert not fallback.called

@@ -21,12 +21,18 @@ from src.modules.mod_orders.adapters.jinja_email_renderer import JinjaEmailRende
 from src.modules.mod_orders.adapters.notification_postgres_adapter import (
     NotificationPostgresAdapter,
 )
+from src.modules.mod_orders.adapters.otp_email_notifier import OtpEmailNotifier
 from src.modules.mod_orders.adapters.smtp_email_adapter import SmtpEmailSender
 from src.modules.mod_orders.application.notification_service import NotificationService
 from src.modules.mod_orders.application.orders_service import OrdersService
 from src.shared.infrastructure.config.settings import Settings, get_settings
 from src.shared.infrastructure.db.connection import get_session
-from src.shared.infrastructure.di.capabilities import DISPATCH_PORT, FEEDBACK_NOTIFIER, ORDER_CONFIRMATION
+from src.shared.infrastructure.di.capabilities import (
+    DISPATCH_PORT,
+    EMAIL_OTP_NOTIFIER,
+    FEEDBACK_NOTIFIER,
+    ORDER_CONFIRMATION,
+)
 from src.shared.infrastructure.di.registry import registry
 from src.shared.infrastructure.http.router_options import RouterOptions
 from src.shared.infrastructure.persistence.order_ref_postgres_adapter import OrderRefPostgresAdapter
@@ -76,6 +82,15 @@ def provide_feedback_notifier(settings: Settings | None = None) -> InternalEmail
     return InternalEmailNotifier(provide_email_sender(settings), settings.feedback_inbox_email)
 
 
+def provide_otp_email_notifier(settings: Settings | None = None) -> OtpEmailNotifier:
+    """Customer OTP by e-mail (SPEC-04) over the SPEC-16 sender."""
+    settings = settings or get_settings()
+    return OtpEmailNotifier(
+        provide_email_sender(settings),
+        ttl_minutes=max(1, round(settings.phone_otp_ttl_seconds / 60)),
+    )
+
+
 def build_notification_service(session: AsyncSession) -> NotificationService:
     """Order confirmation e-mail (SPEC-16). The outbox worker builds one per
     SEND_EMAIL batch and calls `handle_send_email_task`; checkout calls
@@ -115,6 +130,7 @@ def configure(container) -> None:
     """The confirmation service is consumed by checkout and the outbox worker."""
     container.register(ORDER_CONFIRMATION, build_notification_service)
     container.register(FEEDBACK_NOTIFIER, provide_feedback_notifier)
+    container.register(EMAIL_OTP_NOTIFIER, provide_otp_email_notifier)
 
 
 __all__ = [
@@ -127,6 +143,7 @@ __all__ = [
     "configure",
     "provide_email_sender",
     "provide_feedback_notifier",
+    "provide_otp_email_notifier",
     "provide_orders_service",
     "router",
 ]

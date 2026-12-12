@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -19,7 +20,9 @@ from src.modules.mod_auth.ports.sms_sender_port import SmsSenderPort
 from src.shared.application.ports.phone_verification_port import PhoneVerificationPort
 from src.shared.application.ports.security_port import SecurityPort
 from src.shared.application.unit_of_work_port import UnitOfWorkPort
-from src.shared.domain.masking import mask_phone
+from src.shared.domain.masking import mask_email, mask_phone
+
+logger = logging.getLogger(__name__)
 
 
 class PhoneVerificationError(Exception):
@@ -58,6 +61,8 @@ class ManagePhoneVerificationUseCase:
         max_sends: int = 3,
         send_window_seconds: int = 900,
         modo_qa: bool = False,
+        channel: str = "sms",
+        email_notifier=None,
         clock=lambda: datetime.now(timezone.utc),
     ):
         self._security = security
@@ -71,11 +76,17 @@ class ManagePhoneVerificationUseCase:
         self._max_sends = max_sends
         self._window = timedelta(seconds=send_window_seconds)
         self._modo_qa = modo_qa
+        self._channel = channel
+        self._email = email_notifier
         self._clock = clock
+
+    async def current_profile(self, access_token: str) -> dict[str, Any]:
+        """`GET /auth/me` today: phone and e-mail are read once per request."""
+        return dict(await self._security.me(access_token))
 
     async def current_phone(self, access_token: str) -> str | None:
         """The phone in `GET /auth/me` today; `None` when the profile has none."""
-        profile = dict(await self._security.me(access_token))
+        profile = await self.current_profile(access_token)
         phone = profile.get("celular") or profile.get("telefono")
         return str(phone) if phone else None
 
@@ -90,7 +101,11 @@ class ManagePhoneVerificationUseCase:
         }
 
     async def request_otp(self, access_token: str, customer_id: uuid.UUID) -> dict[str, Any]:
-        phone = await self.current_phone(access_token)
+        profile = await self.current_profile(access_token)
+        raw_phone = profile.get("celular") or profile.get("telefono")
+        phone = str(raw_phone) if raw_phone else None
+        raw_email = profile.get("correo") or profile.get("email")
+        email = str(raw_email).strip() if raw_email else None
         if not phone:
             raise PhoneVerificationError(
                 "CELULAR_NO_DISPONIBLE",
@@ -123,13 +138,40 @@ class ManagePhoneVerificationUseCase:
             _hash_code(self._secret, customer_id, phone, code),
             expires_at,
         )
-        await self._sms.enviar(phone, code)
+        if self._channel == "email":
+            if not email:
+                raise PhoneVerificationError(
+                    "CELULAR_NO_DISPONIBLE",
+                    "Tu perfil no tiene un correo registrado. Actualízalo en tu cuenta.",
+                    status=409,
+                )
+            if self._email is None:
+                raise PhoneVerificationError(
+                    "SERVICIO_NO_DISPONIBLE",
+                    "No pudimos enviar el código a tu correo.",
+                    status=503,
+                )
+            try:
+                await self._email.enviar(email, code)
+            except Exception as exc:
+                # Never log the code or the full address; the provider error stays internal.
+                logger.warning("OTP e-mail delivery failed: %s", type(exc).__name__)
+                raise PhoneVerificationError(
+                    "SERVICIO_NO_DISPONIBLE",
+                    "No pudimos enviar el código a tu correo. Intenta de nuevo.",
+                    status=503,
+                ) from exc
+        else:
+            await self._sms.enviar(phone, code)
         await self._uow.commit()
         answer: dict[str, Any] = {
             "enviado": True,
             "celularEnmascarado": mask_phone(phone),
+            "canal": self._channel,
             "expiraEn": expires_at.isoformat(),
         }
+        if self._channel == "email" and email:
+            answer["correoEnmascarado"] = mask_email(email)
         if self._modo_qa:
             answer["codigo"] = code
         return answer

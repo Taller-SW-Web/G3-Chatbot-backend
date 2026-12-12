@@ -37,6 +37,7 @@ def mock_service():
     service.create_checkout = AsyncMock()
     service.get_checkout = AsyncMock()
     service.process_payment = AsyncMock()
+    service.get_last_document = AsyncMock()
     return service
 
 
@@ -413,3 +414,44 @@ async def test_create_checkout_rejects_uuid_v1_idempotency_key(test_app, mock_se
     assert res.status_code == 400
     assert res.json()["code"] == "VALIDACION"
     mock_service.create_checkout.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_last_document_returns_owner_document_without_caching(test_app, mock_service, customer_id):
+    mock_service.get_last_document.return_value = {"tipo": "DNI", "numero": "00000000"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
+        res = await client.get("/api/v1/checkout/ultimo-documento")
+    assert res.status_code == 200
+    assert res.json() == {"tipo": "DNI", "numero": "00000000"}
+    assert res.headers["cache-control"] == "no-store"
+    mock_service.get_last_document.assert_awaited_once_with(customer_id)
+    # The literal path must not be captured by `/checkout/{checkout_id}`.
+    mock_service.get_checkout.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_last_document_404_without_completed_purchase(test_app, mock_service):
+    mock_service.get_last_document.side_effect = CheckoutError("SIN_COMPRA_COMPLETADA", "Sin compra")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
+        res = await client.get("/api/v1/checkout/ultimo-documento")
+    assert res.status_code == 404
+    assert res.json()["code"] == "SIN_COMPRA_COMPLETADA"
+    assert res.headers["cache-control"] == "no-store"
+    assert "numero" not in res.json()
+
+
+@pytest.mark.asyncio
+async def test_get_last_document_requires_session(mock_service):
+    app = FastAPI()
+    register_problem_handlers(app)
+
+    async def _anonymous():
+        return None
+
+    app.dependency_overrides[get_caller_identity] = _anonymous
+    app.include_router(create_checkout_router(lambda: mock_service), prefix="/api/v1")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/v1/checkout/ultimo-documento")
+    assert res.status_code == 401
+    assert res.json()["code"] == "REQUIERE_SESION"
+    mock_service.get_last_document.assert_not_awaited()

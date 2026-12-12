@@ -1001,6 +1001,25 @@
         "title": "HighlightSegmentOut",
         "type": "object"
       },
+      "LastDocumentResponse": {
+        "description": "`GET /checkout/ultimo-documento` 200 body: full document of the owner's last completed purchase.",
+        "properties": {
+          "numero": {
+            "title": "Numero",
+            "type": "string"
+          },
+          "tipo": {
+            "title": "Tipo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tipo",
+          "numero"
+        ],
+        "title": "LastDocumentResponse",
+        "type": "object"
+      },
       "LoginIn": {
         "additionalProperties": false,
         "properties": {
@@ -2637,6 +2656,11 @@
       },
       "SolicitarOtpOut": {
         "properties": {
+          "canal": {
+            "default": "sms",
+            "title": "Canal",
+            "type": "string"
+          },
           "celularEnmascarado": {
             "title": "Celularenmascarado",
             "type": "string"
@@ -2651,6 +2675,17 @@
               }
             ],
             "title": "Codigo"
+          },
+          "correoEnmascarado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correoenmascarado"
           },
           "enviado": {
             "default": true,
@@ -5090,6 +5125,113 @@
           }
         ],
         "summary": "Create Checkout",
+        "tags": [
+          "mod-checkout"
+        ]
+      }
+    },
+    "/api/v1/checkout/ultimo-documento": {
+      "get": {
+        "description": "Full document of the caller's last completed purchase, to prefill checkout (RN-CHK-02).\n\nOwner-only and never cached; the number is never logged.",
+        "operationId": "get_last_document_api_v1_checkout_ultimo_documento_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LastDocumentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing, malformed or invalid bearer token, or a session is required (problem+json)"
+          },
+          "402": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Payment rejected (problem+json)"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Account or action not allowed (problem+json)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Resource not found or not available to the caller (problem+json)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict with the current state of the resource (problem+json)"
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Resource or code expired (problem+json)"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request understood but cannot be processed (problem+json)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Module or service temporarily unavailable (problem+json)"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get Last Document",
         "tags": [
           "mod-checkout"
         ]

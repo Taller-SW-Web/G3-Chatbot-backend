@@ -66,6 +66,15 @@ class ProcessPaymentResponse(BaseModel):
     mensaje: str | None = None
 
 
+class LastDocumentResponse(BaseModel):
+    """`GET /checkout/ultimo-documento` 200 body: full document of the owner's last completed purchase."""
+
+    tipo: str
+    numero: str
+
+
+_NO_STORE = "no-store"
+
 _RESULT_LABELS = {"APPROVED": "APROBADO", "REJECTED": "RECHAZADO", "ERROR": "ERROR"}
 
 # Approved payments are not confirmed to the customer until Ventas answers (outbox).
@@ -85,6 +94,7 @@ def _translate_error(err: CheckoutError) -> ProblemError:
         "REQUIERE_SESION": 401,
         "TOKEN_INVALIDO": 401,
         "RECURSO_NO_ENCONTRADO": 404,
+        "SIN_COMPRA_COMPLETADA": 404,
         "PAGO_RECHAZADO": 402,
         "CHECKOUT_EXPIRADO": 410,
         "VALIDACION": 400,
@@ -204,6 +214,30 @@ def create_checkout_router(
             }
         except CheckoutError as exc:
             raise _translate_error(exc) from exc
+
+    # Declared before `/checkout/{checkout_id}` so the literal segment is not parsed as a UUID.
+    @router.get(
+        "/checkout/ultimo-documento",
+        response_model=LastDocumentResponse,
+        responses=problem_responses(401),
+    )
+    async def get_last_document(
+        response: Response,
+        caller: CallerIdentity = Depends(require_customer),
+        service: ManageCheckoutUseCase = Depends(use_case_provider),
+    ) -> LastDocumentResponse:
+        """Full document of the caller's last completed purchase, to prefill checkout (RN-CHK-02).
+
+        Owner-only and never cached; the number is never logged.
+        """
+        try:
+            document = await service.get_last_document(caller.customer)
+        except CheckoutError as exc:
+            problem = _translate_error(exc)
+            problem.headers.append(("Cache-Control", _NO_STORE))
+            raise problem from exc
+        response.headers["Cache-Control"] = _NO_STORE
+        return LastDocumentResponse(tipo=document["tipo"], numero=document["numero"])
 
     @router.get("/checkout/{checkout_id}")
     async def get_checkout(

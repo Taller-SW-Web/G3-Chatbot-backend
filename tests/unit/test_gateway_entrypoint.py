@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = REPO_ROOT / "gateway" / "entrypoint.sh"
@@ -77,6 +78,101 @@ def test_dbless_mode_renders_config_and_injects_gateway_secret(tmp_path: Path) -
     rendered_lines = [line.strip() for line in rendered.splitlines()]
     assert "url: http://backend.railway.internal:8000" in rendered_lines
     assert "- 'X-Gateway-Secret:secret-123'" in rendered_lines
+
+
+API_KEY = "test-key-not-secret"
+DBLESS_ENV = {"BACKEND_UPSTREAM_URL": "http://backend.railway.internal:8000"}
+# Every route under /api/v1 must be protected; health and OpenAPI stay open.
+PROTECTED_ROUTES = {
+    "chatbot-chat-sse",
+    "chatbot-uploads",
+    "chatbot-chat-reaction",
+    "chatbot-auth-login",
+    "chatbot-auth-register",
+    "chatbot-chat-suggestions",
+    "chatbot-api-v1",
+}
+OPEN_ROUTES = {"chatbot-health", "chatbot-openapi"}
+
+
+def _render(tmp_path: Path, **extra: str) -> tuple[subprocess.CompletedProcess[str], dict]:
+    proc, _ = _run_entrypoint(tmp_path, {**DBLESS_ENV, **extra})
+    assert proc.returncode == 0, proc.stderr
+    return proc, yaml.safe_load((tmp_path / "kong.yml").read_text(encoding="utf-8"))
+
+
+def _all_entities(config: dict) -> list[dict]:
+    service = config["services"][0]
+    entities = [service]
+    entities += service["routes"]
+    entities += [p for route in service["routes"] for p in route.get("plugins", [])]
+    entities += config["plugins"]
+    entities += config.get("consumers", [])
+    return entities
+
+
+def test_template_routes_cover_exactly_the_protected_and_open_sets() -> None:
+    template = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8").replace("${BACKEND_UPSTREAM_URL}", "http://b"))
+    routes = {r["name"]: r for r in template["services"][0]["routes"]}
+    assert set(routes) == PROTECTED_ROUTES | OPEN_ROUTES
+    for name in PROTECTED_ROUTES:
+        assert all(p.lstrip("~").startswith("/api/v1") for p in routes[name]["paths"]), name
+    for name in OPEN_ROUTES:
+        assert not any("/api/v1" in p for p in routes[name]["paths"]), name
+
+
+def test_dbless_tags_every_entity_with_g3_chatbot(tmp_path: Path) -> None:
+    _, config = _render(tmp_path, GATEWAY_SHARED_SECRET="secret-123", GATEWAY_API_KEY=API_KEY)
+    entities = _all_entities(config)
+    assert len(entities) > 10
+    for entity in entities:
+        assert entity.get("tags") == ["g3-chatbot"], entity.get("name") or entity.get("username")
+    assert config["consumers"][0]["keyauth_credentials"][0]["tags"] == ["g3-chatbot"]
+
+
+def test_dbless_with_api_key_renders_key_auth_on_api_v1_routes_and_consumer(tmp_path: Path) -> None:
+    proc, config = _render(tmp_path, GATEWAY_API_KEY=API_KEY)
+    key_auth = [p for p in config["plugins"] if p["name"] == "key-auth"]
+    assert {p["route"] for p in key_auth} == PROTECTED_ROUTES
+    for plugin in key_auth:
+        assert plugin["config"]["key_names"] == ["apikey"]
+        assert plugin["config"]["hide_credentials"] is True
+    [consumer] = config["consumers"]
+    assert consumer["username"] == "g3-chatbot-frontend"
+    assert consumer["keyauth_credentials"][0]["key"] == API_KEY
+    assert "WARNING" not in proc.stderr
+
+
+def test_dbless_without_api_key_renders_no_key_auth_and_warns(tmp_path: Path) -> None:
+    proc, config = _render(tmp_path)
+    assert not [p for p in config["plugins"] if p["name"] == "key-auth"]
+    assert "consumers" not in config
+    assert "WITHOUT key-auth" in proc.stderr
+
+
+def test_dbless_empty_api_key_is_treated_as_unset(tmp_path: Path) -> None:
+    proc, config = _render(tmp_path, GATEWAY_API_KEY="")
+    assert "consumers" not in config
+    assert "WITHOUT key-auth" in proc.stderr
+
+
+def test_dbless_never_echoes_the_api_key(tmp_path: Path) -> None:
+    proc, _ = _render(tmp_path, GATEWAY_API_KEY=API_KEY, GATEWAY_SHARED_SECRET="secret-123")
+    assert API_KEY not in proc.stdout
+    assert API_KEY not in proc.stderr
+
+
+@pytest.mark.parametrize("key", ["it's-a-key", "k&e|y\\x", "k: #{v}", "  spaced key  ", "a'b''c"])
+def test_dbless_api_key_with_special_characters_round_trips(tmp_path: Path, key: str) -> None:
+    _, config = _render(tmp_path, GATEWAY_API_KEY=key, GATEWAY_SHARED_SECRET="s'ec&ret")
+    assert config["consumers"][0]["keyauth_credentials"][0]["key"] == key
+
+
+@pytest.mark.parametrize("key", ["line1\nline2", "line1\rline2"])
+def test_dbless_rejects_api_key_with_line_breaks_without_echoing_it(tmp_path: Path, key: str) -> None:
+    proc, _ = _run_entrypoint(tmp_path, {**DBLESS_ENV, "GATEWAY_API_KEY": key})
+    assert proc.returncode == 1
+    assert "line1" not in proc.stdout + proc.stderr
 
 
 def test_dbless_mode_fails_closed_without_upstream_url(tmp_path: Path) -> None:

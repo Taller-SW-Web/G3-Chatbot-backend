@@ -1639,3 +1639,21 @@ async def test_payment_on_overdue_checkout_expires_it_through_the_same_routine(u
         await use_case.process_payment(_payment_input(row.id, row.customer_id))
     assert exc_info.value.code == "CHECKOUT_EXPIRADO"
     _assert_fully_expired(use_case, mock_checkouts, row)
+
+
+@pytest.mark.asyncio
+async def test_get_last_document_returns_the_stored_document(use_case, mock_checkouts):
+    customer_id = uuid.uuid4()
+    mock_checkouts.latest_document = AsyncMock(return_value={"tipo": "DNI", "numero": "00000000"})
+
+    assert await use_case.get_last_document(customer_id) == {"tipo": "DNI", "numero": "00000000"}
+    mock_checkouts.latest_document.assert_awaited_once_with(customer_id)
+
+
+@pytest.mark.asyncio
+async def test_get_last_document_without_completed_purchase_raises_not_found(use_case, mock_checkouts):
+    mock_checkouts.latest_document = AsyncMock(return_value=None)
+
+    with pytest.raises(CheckoutError) as exc:
+        await use_case.get_last_document(uuid.uuid4())
+    assert exc.value.code == "SIN_COMPRA_COMPLETADA"
