@@ -942,6 +942,16 @@ class ManageCheckoutUseCase:
 
         return row
 
+    async def get_last_document(self, customer_id: uuid.UUID) -> dict[str, str]:
+        """Document of the customer's last completed purchase (RN-CHK-02); owner-only read."""
+        document = await self.checkouts.latest_document(customer_id)
+        if not document:
+            raise CheckoutError(
+                "SIN_COMPRA_COMPLETADA",
+                "No hay una compra completada con documento para este cliente.",
+            )
+        return document
+
     @staticmethod
     def _mark_sales_resolved(row: Any, order_id: str) -> None:
         """Replace the provisional id and drop the reconciliation payload."""

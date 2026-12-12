@@ -17,6 +17,10 @@ from src.shared.infrastructure.db.models.checkout import Checkout
 
 MAX_PAYMENT_ATTEMPTS = 3
 
+# A purchase is completed once the payment was approved (PAYMENT_APPROVED) or the
+# order was confirmed (CONFIRMED). PENDING_PAYMENT, FAILED and EXPIRED never count.
+COMPLETED_PURCHASE_STATUSES = ("PAYMENT_APPROVED", "CONFIRMED")
+
 
 class CheckoutPostgresAdapter:
     def __init__(self, session: AsyncSession):
@@ -123,14 +127,18 @@ class CheckoutPostgresAdapter:
         return res.scalar_one_or_none()
 
     async def latest_document(self, customer_id: uuid.UUID) -> dict[str, str] | None:
-        """`summary.contacto` of the most recent checkout of the customer (SPEC-03 profile).
+        """`summary.contacto` of the customer's most recent completed purchase (RN-CHK-02).
 
-        Returns `{"tipo", "numero"}`; the full number never leaves the order
-        snapshot (modelo-datos.md §AccountPage, RN-CHK-02).
+        Only checkouts in `COMPLETED_PURCHASE_STATUSES` count; pending, failed and
+        expired attempts are ignored. Returns `{"tipo", "numero"}`; the caller decides
+        whether to mask it (profile) or return it to the owner (checkout prefill).
         """
         stmt = (
             select(Checkout)
-            .where(Checkout.customer_id == customer_id)
+            .where(
+                Checkout.customer_id == customer_id,
+                Checkout.status.in_(COMPLETED_PURCHASE_STATUSES),
+            )
             .order_by(Checkout.created_at.desc())
             .limit(1)
         )
