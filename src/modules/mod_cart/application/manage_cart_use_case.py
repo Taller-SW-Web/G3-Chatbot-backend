@@ -363,6 +363,7 @@ class ManageCartUseCase:
                         "faltantes": list(exc.data.get("faltantes", [])),
                         "product_id": exc.data.get("product_id"),
                         "seleccion": exc.data.get("seleccion", {}),
+                        "cantidad": exc.data.get("cantidad", 1),
                         "bloques": [{
                             "id": uuid.uuid4().hex,
                             "tipo": "SELECTOR_VARIANTE",
@@ -397,7 +398,7 @@ class ManageCartUseCase:
         sku_value, detail, variant = resolved
         if sku_value is None:
             if isinstance(variant, dict) and variant.get("faltantes"):
-                raise self._variant_required_error(detail, variant)
+                raise self._variant_required_error(detail, variant, quantity)
             raise CartError(
                 "PRODUCTO_NO_DISPONIBLE", "could not resolve a sellable SKU"
             )
@@ -1099,9 +1100,13 @@ class ManageCartUseCase:
 
     @classmethod
     def _variant_required_error(
-        cls, detail: dict[str, Any], variant: dict[str, Any]
+        cls, detail: dict[str, Any], variant: dict[str, Any], quantity: int = 1
     ) -> CartError:
-        """Build the VARIANTE_REQUERIDA error with product identity for the selector."""
+        """Build the VARIANTE_REQUERIDA error with product identity for the selector.
+
+        `cantidad` travels with the selector so the add that completes the
+        variant keeps the quantity the customer asked for (issue #382).
+        """
         raw_name = detail.get("name")
         product_name = raw_name.strip() if isinstance(raw_name, str) else ""
         faltantes = variant["faltantes"]
@@ -1120,6 +1125,7 @@ class ManageCartUseCase:
                 "image": cls._main_image(detail),
                 "faltantes": faltantes,
                 "seleccion": variant.get("seleccion", {}),
+                "cantidad": quantity,
             },
         )
 
