@@ -69,6 +69,8 @@ jobs:
         continue-on-error: true
         env:
           DEPLOYMENT_STATE: ${{ github.event.deployment_status.state || 'success' }}
+          # key-auth del gateway (#364): solo se envía a GATEWAY_URL.
+          GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
         run: |
           python3 --version
           python3 scripts/ci/production_checks.py verify \
