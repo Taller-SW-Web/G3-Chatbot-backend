@@ -338,3 +338,28 @@ async def test_offers_programming_error_in_products_branch_propagates():
     uc.search = AsyncMock(side_effect=TypeError("bug"))
     with pytest.raises(TypeError, match="bug"):
         await uc.offers(PromotionArguments(), ctx)
+
+
+@pytest.mark.asyncio
+async def test_running_recommendation_includes_a_garment_besides_footwear():
+    """Shirts never say "running": they are searched without it and get a slot (#386)."""
+    shoes = [{"product_id": f"z{i}", "name": f"Running {i}", "categoria_id": "cat-zapatillas",
+              "marca_id": "a" if i % 2 else "b", "marca": {"name": "Marca A" if i % 2 else "Marca B"},
+              "sku_base": f"SKUZ{i}", "precio_regular": 200 + i} for i in range(6)]
+    shirts = [{"product_id": "p0", "name": "Camiseta Entrada 22", "categoria_id": "cat-polos",
+               "marca_id": "a", "marca": {"name": "Marca A"}, "sku_base": "SKUP0", "precio_regular": 79}]
+    prices = {row["sku_base"]: {**PRICE, "sku": row["sku_base"], "precio_regular": row["precio_regular"],
+                                "precio_oferta": None} for row in shoes + shirts}
+    catalog = FakeCatalogPort(products=shoes + shirts, details={}, prices=prices)
+    conversation_context = FakeConversationContext()
+    cid = uuid.uuid4()
+    conversation_context.add_conversation(cid, anonymous_sid="owner")
+    ctx = ExecutionContext(conversacion_id=str(cid), chat_sid="owner")
+    uc = ManageCatalogUseCase(catalog, FakeInventoryPort(None, default="DISPONIBLE"), conversation_context, FakeUow())
+
+    result = await uc.recommend(RecommendationArguments(actividad="running"), ctx)
+
+    ids = [row["product_id"] for row in result["bloques"][0]["datos"]["productos"]]
+    assert len(ids) == 5
+    assert "p0" in ids
+    assert sum(product_id.startswith("z") for product_id in ids) == 4
