@@ -17,15 +17,19 @@ FAKE_CATEGORIES = [
     {"category_id": "cat-mochilas", "name": "Mochilas y morrales"},
 ]
 
-# Category names seeded in G6 (scripts/seed/mcp/taxonomy de
-# G6-Productos-Ofertas-backend): roots Calzado, Ropa, Equipamiento y
-# Accesorios; footwear lives in the level-2 leaves Fútbol and Running.
+# Category tree seeded in G6 (scripts/seed/mcp/taxonomy de
+# G6-Productos-Ofertas-backend), as `GET /categorias` returns it: roots
+# Calzado, Ropa, Equipamiento y Accesorios; products live in the level-2
+# leaves (Fútbol, Running, Entrenamiento, Medias deportivas, Balones).
 G6_CATEGORIES = [
-    {"category_id": "cat-calzado", "name": "Calzado"},
-    {"category_id": "cat-futbol", "name": "Fútbol"},
-    {"category_id": "cat-running", "name": "Running"},
-    {"category_id": "cat-ropa", "name": "Ropa"},
-    {"category_id": "cat-equipamiento", "name": "Equipamiento y Accesorios"},
+    {"category_id": "cat-calzado", "name": "Calzado", "parent_id": None},
+    {"category_id": "cat-futbol", "name": "Fútbol", "parent_id": "cat-calzado"},
+    {"category_id": "cat-running", "name": "Running", "parent_id": "cat-calzado"},
+    {"category_id": "cat-ropa", "name": "Ropa", "parent_id": None},
+    {"category_id": "cat-entrenamiento", "name": "Entrenamiento", "parent_id": "cat-ropa"},
+    {"category_id": "cat-medias", "name": "Medias deportivas", "parent_id": "cat-ropa"},
+    {"category_id": "cat-equipamiento", "name": "Equipamiento y Accesorios", "parent_id": None},
+    {"category_id": "cat-balones", "name": "Balones", "parent_id": "cat-equipamiento"},
 ]
 
 G6_BRANDS = [{"brand_id": "brand-adidas", "name": "Adidas"}]
@@ -78,8 +82,21 @@ def test_alias_resolves_the_real_fake_category(alias, expected):
         ("zapatillas de fútbol", "cat-futbol"),
         ("zapatos de futbol", "cat-futbol"),
         ("zapatos de fútbol", "cat-futbol"),
-        ("buzo", "cat-ropa"),
-        ("polo", "cat-ropa"),
+        ("buzo", "cat-entrenamiento"),
+        ("polo", "cat-entrenamiento"),
+        ("ropa", "cat-entrenamiento"),
+        ("Ropa", "cat-entrenamiento"),
+        ("ropa deportiva", "cat-entrenamiento"),
+        ("camisetas", "cat-entrenamiento"),
+        ("shorts", "cat-entrenamiento"),
+        ("polera", "cat-entrenamiento"),
+        ("medias", "cat-medias"),
+        ("calcetines", "cat-medias"),
+        ("Medias deportivas", "cat-medias"),
+        ("balón", "cat-balones"),
+        ("pelota", "cat-balones"),
+        ("Entrenamiento", "cat-entrenamiento"),
+        # No leaf holds backpacks in G6: the root stays as the only candidate.
         ("mochila", "cat-equipamiento"),
     ],
 )
@@ -277,3 +294,39 @@ def test_default_synonyms_include_the_issue_terms():
         "zapatos de futbol",
         "zapatos de fútbol",
     } <= set(DEFAULT_SYNONYMS)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_q", "expected_category"),
+    [
+        ("ropa", None, "cat-entrenamiento"),
+        ("ropa para correr", "running", "cat-entrenamiento"),
+        ("shorts adidas", "adidas", "cat-entrenamiento"),
+        ("medias", None, "cat-medias"),
+    ],
+)
+def test_clothing_search_uses_the_leaf_that_holds_the_garments(
+    query, expected_q, expected_category
+):
+    """"ropa" used to filter by the root Ropa, which Productos never matches (#383)."""
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(q=query)
+
+    assert filters.category_id == expected_category
+    assert filters.q == expected_q
+
+
+def test_a_parent_without_alias_still_resolves_to_itself():
+    """Calzado has no single leaf alias: the root is kept (no invented category)."""
+    filters = ProductNormalizer(categories=G6_CATEGORIES).normalize_filters(
+        categoria="Calzado"
+    )
+
+    assert filters.category_id == "cat-calzado"
+
+
+@pytest.mark.parametrize(("alias", "expected"), [("ropa", "cat-polos"), ("shorts", "cat-polos"),
+                                                 ("polo", "cat-polos")])
+def test_clothing_aliases_fall_back_to_the_fake_catalog(alias, expected):
+    normalizer = ProductNormalizer(categories=FAKE_CATEGORIES)
+
+    assert normalizer.normalize_category(alias)["category_id"] == expected
