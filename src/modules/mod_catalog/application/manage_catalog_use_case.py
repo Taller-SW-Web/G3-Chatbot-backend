@@ -62,7 +62,11 @@ DETAIL_TIMEOUT_SECONDS = 4.0
 # Measured on live G6 (2026-11-11): ~0.33 s per SKU, ~3 s per wave of four
 # 5-SKU batches. A 10-product page needs two waves, so 4 s dropped real prices.
 COMMERCIAL_BUDGET_SECONDS = 8.0
-OFFER_DISCOVERY_PAGES = 5
+# Enough pages for the whole G6 catalog (52 products, 2026-12-12). Pages after
+# the first are scanned concurrently: one page takes 4-6 s on live G6, so a
+# sequential scan stopped around page 3 and the Home showed a single offer.
+OFFER_DISCOVERY_PAGES = 8
+OFFER_DISCOVERY_CONCURRENCY = 5
 OFFER_DISCOVERY_SECONDS = 8.0
 # SPEC-06 Req. 4: a page turn re-runs the normalized filters of the previous search.
 FILTER_ARGUMENT_FIELDS = (
@@ -565,61 +569,105 @@ class ManageCatalogUseCase(DiscoveryMixin):
         """Scan bounded pages for chat discovery and the Home offer list.
 
         REST page 1 with `soloOfertas` uses this path; page turns keep upstream
-        pagination. At most 50 unique products, ten concurrent detail reads per
-        page and the existing per-product commercial caps. Retain only validated
-        pages on failure.
+        pagination. Page 1 is read first; with a known total, the remaining
+        pages (up to OFFER_DISCOVERY_PAGES) are listed and summarized
+        concurrently, at most OFFER_DISCOVERY_CONCURRENCY at a time, so every
+        offer in the catalog fits the budget. Without a total the scan stays
+        sequential until an empty page. Pages finished before the deadline are
+        kept in page order; products repeated across pages are read once.
         """
-        summaries = []
-        seen = set()
-        exhausted = False
-        pages_scanned = 0
-        incomplete = False
-        ceiling = asyncio.get_running_loop().time() + OFFER_DISCOVERY_SECONDS
-        deadline = asyncio.timeout_at(min(ceiling, deadline_at) if deadline_at is not None else ceiling)
+        loop = asyncio.get_running_loop()
+        ceiling = loop.time() + OFFER_DISCOVERY_SECONDS
+        when = min(ceiling, deadline_at) if deadline_at is not None else ceiling
+        seen: set[str] = set()
+        found: dict[int, list[dict]] = {}
+
+        async def listing(number):
+            return await self._catalog.search_products(
+                q=filters.q, category_id=args.categoriaId or filters.category_id,
+                brand_id=args.marcaId or filters.brand_id, channel=args.canal,
+                page=number, size=10, state=args.estado,
+                min_price=args.precioMin, max_price=args.precioMax,
+            )
+
+        def claim(items):
+            unique = []
+            for item in items[:10]:
+                pid = str(item["product_id"])
+                if pid not in seen:
+                    seen.add(pid)
+                    unique.append(item)
+            return unique
+
+        async def scan(number, items):
+            # `claim` runs before the first await: earlier pages keep priority.
+            rows = await self._summarize(claim(items), requested_size=args.talla,
+                                         requested_color=args.color, deadline_at=when)
+            found[number] = [row for row in rows if row["offer_price"] is not None
+                             and (not (args.talla or args.color) or row["variants"])]
+            return rows.partial or rows.rate_limited
+
         try:
-            async with deadline:
-                loop = asyncio.get_running_loop()
-                for number in range(1, OFFER_DISCOVERY_PAGES + 1):
-                    started = loop.time()
-                    page = await self._catalog.search_products(
-                        q=filters.q, category_id=args.categoriaId or filters.category_id,
-                        brand_id=args.marcaId or filters.brand_id, channel=args.canal,
-                        page=number, size=10, state=args.estado,
-                        min_price=args.precioMin, max_price=args.precioMax,
-                    )
-                    items = page.get("items", [])
-                    unique = []
-                    for item in items[:10]:
-                        pid = str(item["product_id"])
-                        if pid not in seen:
-                            seen.add(pid)
-                            unique.append(item)
-                    rows = await self._summarize(unique, requested_size=args.talla, requested_color=args.color,
-                                                 deadline_at=deadline.when())
-                    incomplete = incomplete or rows.partial
-                    summaries.extend(row for row in rows if row["offer_price"] is not None
-                                     and (not (args.talla or args.color) or row["variants"]))
-                    pages_scanned += 1
-                    total = page.get("total")
-                    exhausted = not items or (isinstance(total, int) and number * 10 >= total)
-                    if rows.rate_limited:
-                        incomplete = True
-                        break
-                    if exhausted or len(summaries) >= args.tamanio:
-                        break
-                    if loop.time() - started > (deadline.when() or 0) - loop.time():
-                        # Another page would not fit: answer now with the validated
-                        # pages instead of waiting for the deadline to discard it.
-                        incomplete = True
-                        break
+            async with asyncio.timeout_at(when):
+                started = loop.time()
+                first = await listing(1)
         except Exception as exc:
-            if not pages_scanned:
-                raise self.map_module_error(exc) from exc
-            incomplete = True
+            raise self.map_module_error(exc) from exc
+        items = first.get("items", [])
+        total = first.get("total")
+        known = isinstance(total, int)
+        # Another page would not fit: answer with page 1 instead of discarding it.
+        fits = loop.time() - started <= when - loop.time()
+        last = min(OFFER_DISCOVERY_PAGES, max(1, -(-total // 10))) if known and items and fits else 1
+        exhausted = not items or (known and last * 10 >= total)
+        tasks = {1: asyncio.create_task(scan(1, items))}
+        if known and fits and last > 1:
+            gate = asyncio.Semaphore(OFFER_DISCOVERY_CONCURRENCY)
+
+            async def page(number):
+                async with gate:
+                    return await scan(number, (await listing(number)).get("items", []))
+
+            tasks.update({number: asyncio.create_task(page(number)) for number in range(2, last + 1)})
+        elif not known and items and fits:
+            async def sequential():
+                nonlocal exhausted
+                partial = await tasks[1]
+                for number in range(2, OFFER_DISCOVERY_PAGES + 1):
+                    page_started = loop.time()
+                    listed = (await listing(number)).get("items", [])
+                    if not listed:
+                        found[number] = []
+                        exhausted = True
+                        break
+                    partial = await scan(number, listed) or partial
+                    if partial or loop.time() - page_started > when - loop.time():
+                        break
+                return partial
+
+            tasks[0] = asyncio.create_task(sequential())
+        done, pending = await asyncio.wait(tasks.values(), timeout=max(0.0, when - loop.time()))
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        incomplete = bool(pending) or (not fits and not exhausted)
+        first_error = None
+        for _, task in sorted(tasks.items()):
+            if task in pending:
+                continue
+            error = task.exception()
+            if error is not None:
+                incomplete = True
+                first_error = first_error or error
+            elif task.result():
+                incomplete = True
+        if not found:
+            # No page was validated: an error, never an empty success.
+            raise self.map_module_error(first_error or TimeoutError("offer discovery"))
+        summaries = [row for number in sorted(found) for row in found[number]]
         # Count every validated match, including those beyond the carousel size.
-        # `incomplete` means data was not obtained; a bounded scan that simply
-        # stopped at the carousel size is not a failure.
-        return summaries[:args.tamanio], len(summaries), exhausted and not incomplete, pages_scanned, incomplete
+        # `incomplete` means data was not obtained, not that the carousel is full.
+        return summaries[:args.tamanio], len(summaries), exhausted and not incomplete, len(found), incomplete
 
     async def detail(self, args, context) -> dict[str, Any]:
         conversation_id = await self._owned_conversation(context)
