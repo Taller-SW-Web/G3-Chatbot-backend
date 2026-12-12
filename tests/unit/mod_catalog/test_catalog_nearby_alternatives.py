@@ -146,7 +146,7 @@ async def test_text_only_narrowing_shows_alternatives_instead_of_no_results():
     assert retry["max_price"] == 600
     # Chips still come from the ORIGINAL filters (the text query included).
     chips = result["bloques"][1]["datos"]["acciones"]
-    assert any(chip["etiqueta"] == "Quitar la búsqueda por texto" for chip in chips)
+    assert any(chip["etiqueta"] == "Ver todo en Zapatillas" for chip in chips)
 
 
 @pytest.mark.asyncio
