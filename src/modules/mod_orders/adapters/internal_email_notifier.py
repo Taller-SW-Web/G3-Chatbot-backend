@@ -31,5 +31,12 @@ class InternalEmailNotifier:
                 subject=f"[Botleta] {kind}: {title}"[:150],
                 html=f"<pre>{text}</pre>",
                 text=text,
+                # Inline and outbox (or a broker redelivery) reuse the same key:
+                # the provider stores only one e-mail for this suggestion (#376).
+                idempotency_key=(
+                    f"feedback:{payload['suggestion_id']}"
+                    if payload.get("suggestion_id")
+                    else None
+                ),
             )
         )
