@@ -130,6 +130,29 @@ llamadas y p50/p95 con una latencia fija por lectura) y
 `tests/unit/mod_cart/test_cart_upstream_reads.py` (número exacto de lecturas por
 mutación, reutilización y rutas de error/timeout).
 
+## Selector de variante y tallas agotadas
+
+`SELECTOR_VARIANTE.datos` conserva `product_id`, `name`, `image`, `faltantes`,
+`seleccion` y `cantidad`, y añade el campo **opcional** `variantes`:
+
+```json
+"variantes": [
+  {"sku": "ADI-PRED-IG7760-MUL-43", "talla": "43", "color": "Multicolor", "availability": "AGOTADO"},
+  {"sku": "ADI-PRED-IG7760-MUL-42", "talla": "42", "color": "Multicolor", "availability": "DISPONIBLE"}
+]
+```
+
+`availability` es `DISPONIBLE`, `STOCK_BAJO`, `AGOTADO`, `INDETERMINADO` o `null`
+(la lectura falló: el selector se envía igual y nunca se asume AGOTADO). Se
+obtiene con **una** lectura masiva de disponibilidad (`_availability_rows`). Sin
+cantidades. `POST /carrito/items` repite `variantes` en el `409 VARIANTE_REQUERIDA`.
+
+Agregar una variante AGOTADA no la añade: responde con el mismo selector
+(`code: OK`, `requiere_variante: true`) y el texto "La talla 43 (Multicolor) de
+<producto> está agotada. Elige otra opción:", con `seleccion` sin el atributo
+agotado. Si todas las variantes están agotadas no hay selector: `SKU_AGOTADO` con
+"<producto> está agotado en todas sus tallas.". El detalle técnico queda en logs.
+
 ## Correlación y observabilidad
 
 El middleware ASGI reutiliza el `X-Correlation-Id` entrante cuando es un UUID
