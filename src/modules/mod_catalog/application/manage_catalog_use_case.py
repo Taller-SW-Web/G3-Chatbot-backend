@@ -57,13 +57,13 @@ PRICE_BATCH_SIZE = 5
 PRICE_CONCURRENCY = 4
 INVENTORY_BATCH_SIZE = 20
 # Stage ceilings override longer configured transport timeouts; no retries.
-CATALOG_BUDGET_SECONDS = 10.0
+CATALOG_BUDGET_SECONDS = 14.0
 DETAIL_TIMEOUT_SECONDS = 4.0
 # Measured on live G6 (2026-11-11): ~0.33 s per SKU, ~3 s per wave of four
 # 5-SKU batches. A 10-product page needs two waves, so 4 s dropped real prices.
 COMMERCIAL_BUDGET_SECONDS = 8.0
 OFFER_DISCOVERY_PAGES = 5
-OFFER_DISCOVERY_SECONDS = 8.0
+OFFER_DISCOVERY_SECONDS = 12.0
 # SPEC-06 Req. 4: a page turn re-runs the normalized filters of the previous search.
 FILTER_ARGUMENT_FIELDS = (
     "q", "categoria", "marca", "categoriaId", "marcaId", "precioMin",
