@@ -265,7 +265,8 @@ async def test_streamed_recommendations_reject_model_factual_justification():
     final = events[-1].message
     assert "impermeables" not in str([getattr(event, "text", "") for event in events])
     assert "impermeables" not in final.text and "carbono" not in final.text
-    assert "Running" in final.text
+    # Server-derived intro; the cards carry each product (#387).
+    assert final.text.startswith("Te dejo ")
     assert final.blocks["blocks"][0]["datos"]["variant"] == "recomendacion"
     assert messages.rows[-1]["text"] == final.text
 
