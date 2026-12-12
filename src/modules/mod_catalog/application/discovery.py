@@ -53,6 +53,32 @@ ACTIVITY_CATEGORIES = {
     "ciclismo": ("Cascos", "Guantes", "Accesorios"),
 }
 
+# Everyday words for a known activity ("pichanga" is futbol).
+ACTIVITY_ALIASES = {
+    "football": "futbol", "soccer": "futbol", "fulbito": "futbol", "pichanga": "futbol",
+    "trote": "trotar", "pesas": "gym", "crossfit": "gym", "basket": "basquet", "volley": "voley",
+}
+
+
+def canonical_activity(value: str) -> str:
+    """Known activity named inside a phrase ("jugar fútbol" -> "futbol"); else the text as given.
+
+    The LLM sends the customer's own words, so an exact lookup missed sports the
+    store sells and answered as if they were outside the catalog.
+    """
+    folded = fold(value).strip()
+    if folded in ACTIVITY_CATEGORIES:
+        return folded
+    words = folded.replace(",", " ").split()
+    padded = f" {' '.join(words)} "
+    for key in sorted(ACTIVITY_CATEGORIES, key=len, reverse=True):
+        if f" {key} " in padded:
+            return key
+    for word in words:
+        if word in ACTIVITY_ALIASES:
+            return ACTIVITY_ALIASES[word]
+    return value
+
 
 class DiscoveryMixin:
     async def promotions(self):
@@ -128,13 +154,15 @@ class DiscoveryMixin:
                     "bloques": await self.cross_sell(product_id, context)}
         profile = memory.get("recommendationProfile", {})
         incoming = args.model_dump(exclude_none=True, exclude_unset=True, mode="json")
+        incoming["actividad"] = canonical_activity(incoming["actividad"])
         if fold(profile.get("actividad", "")) != fold(incoming["actividad"]):
             profile = {}
             memory["recommendationQuestions"] = 0
-        profile = {**profile, **incoming}
+        # The product type only lives for the request that named it.
+        profile = {**{k: v for k, v in profile.items() if k != "tipoProducto"}, **incoming}
         questions = memory.get("recommendationQuestions", 0)
         football = fold(profile["actividad"]) in {"futbol", "football", "soccer"}
-        outfit = "outfit" in fold(profile.get("uso", "")) or "outfit" in fold(profile["actividad"])
+        outfit = self._is_outfit(profile)
         question = None
         if outfit and not profile.get("genero"):
             question = ("genero", "¿Para quién es el outfit?", ["Hombre", "Mujer", "Unisex"])
@@ -156,6 +184,21 @@ class DiscoveryMixin:
                     "bloques": [block("ACCIONES_RAPIDAS", {"acciones": actions})]}
         summaries, normalizer = await self._recommendation_candidates(profile)
         picks = self._rank_recommendations(summaries, profile, normalizer)
+        if not picks and self._outside_sports(profile, normalizer):
+            activity = profile["actividad"].strip()
+            await self._merge_recommendation_memory(conversation_id, {
+                "recommendationProfile": profile, "recommendationQuestions": questions,
+                "ultimoCarrusel": [], "recommendationPending": False,
+            })
+            return {"code": "OK", "partial": False,
+                    "texto": (f"Somos una tienda deportiva: no tenemos productos para \"{activity}\". "
+                              "¿Te muestro opciones deportivas o casuales?"),
+                    "bloques": [block("ACCIONES_RAPIDAS", {"acciones": [
+                        {"id": "BUSCAR_PRODUCTOS", "etiqueta": "Ver ropa deportiva",
+                         "payload": {"q": "ropa deportiva"}},
+                        {"id": "BUSCAR_PRODUCTOS", "etiqueta": "Ver zapatillas casuales",
+                         "payload": {"q": "zapatillas casual"}},
+                    ]})]}
         for index, row in enumerate(picks, 1):
             row["ref"] = index
             # No model-authored attributes enter reasons.
@@ -180,6 +223,18 @@ class DiscoveryMixin:
                 if picks else empty_text,
                 "bloques": [block("CARRUSEL_PRODUCTOS", {"variant": "recomendacion", "productos": picks, "partial": partial})] if picks else extra_blocks}
 
+    @staticmethod
+    def _is_outfit(profile):
+        return "outfit" in fold(profile.get("uso", "")) or "outfit" in fold(profile["actividad"])
+
+    @staticmethod
+    def _outside_sports(profile, normalizer):
+        """True when neither the activity nor the requested type belongs to the sports catalog."""
+        if fold(profile["actividad"]) in {*ACTIVITY_CATEGORIES, "complementos"} or DiscoveryMixin._is_outfit(profile):
+            return False
+        tipo = profile.get("tipoProducto")
+        return not (tipo and normalizer.normalize_category(tipo))
+
     async def _recommendation_candidates(self, profile):
         categories = await self._cached_list("categories", self._catalog.list_categories)
         brands = await self._cached_list("brands", self._catalog.list_brands)
@@ -188,17 +243,39 @@ class DiscoveryMixin:
         matched = [normalizer.normalize_category(name) for name in names]
         category_ids = list(dict.fromkeys(
             row.get("category_id") or row.get("categoria_id") for row in matched if row))
+        main_id = (matched[0].get("category_id") or matched[0].get("categoria_id")) if matched and matched[0] else None
         # Unknown activities use literal catalog search, never G6 merchandising.
         candidates = []
         activity = fold(profile["actividad"])
         query = {"correr": "running", "trotar": "running", "gym": "gimnasio"}.get(activity, activity)
-        # The activity word ("running") only describes the main category (footwear).
-        # Socks and shirts never say it, so the complementary categories search
-        # without it; otherwise an outfit came back as shoes only (#386).
-        searched = category_ids[:3] or [None]
+        requested = normalizer.normalize_category(profile["tipoProducto"]) if profile.get("tipoProducto") else None
+        if requested:
+            # The customer named a product type: only that category (B1).
+            requested_id = requested.get("category_id") or requested.get("categoria_id")
+            searched = [requested_id]
+            # The activity word only describes the activity's main category.
+            queries = [query if requested_id == main_id else None]
+        elif self._is_outfit(profile):
+            # The activity word ("running") only describes the main category (footwear).
+            # Socks and shirts never say it, so the complementary categories search
+            # without it; otherwise an outfit came back as shoes only (#386).
+            searched = category_ids[:3] or [None]
+            queries = [query if index == 0 else None for index in range(len(searched))]
+        else:
+            # Without a type or an outfit only the main category is recommended (B4).
+            searched = category_ids[:1] or [None]
+            queries = [query]
         pages = await asyncio.gather(*(self._catalog.search_products(category_id=category_id,
-            q=query if index == 0 else None, size=10) for index, category_id in enumerate(searched)),
+            q=queries[index], size=10) for index, category_id in enumerate(searched)),
             return_exceptions=True)
+        fallback = category_ids[1:3]
+        if (not requested and not self._is_outfit(profile) and fallback
+                and not any(not isinstance(page, Exception) and page.get("items") for page in pages)):
+            # The main category had nothing for this activity ("gym" + Polos): use the
+            # activity's other categories, without the activity word, instead of an empty answer.
+            searched, queries = fallback, [None] * len(fallback)
+            pages = await asyncio.gather(*(self._catalog.search_products(category_id=category_id,
+                q=None, size=10) for category_id in fallback), return_exceptions=True)
         errors = [page for page in pages if isinstance(page, Exception)]
         rate_limit = next((error for error in errors if getattr(error, "status", None) == 429), None)
         if rate_limit is not None:
