@@ -34,9 +34,13 @@ class FakeHttp:
         self.routes = routes or {}
         self.error = error
         self.calls: list[str] = []
+        self.api_keys: dict[str, str] = {}
 
-    def __call__(self, url: str, correlation_id: str, timeout: float = 20.0) -> pc.Response:
+    def __call__(
+        self, url: str, correlation_id: str, timeout: float = 20.0, *, api_key: str = ""
+    ) -> pc.Response:
         self.calls.append(url)
+        self.api_keys[url] = api_key
         if self.error is not None:
             raise self.error
         if url in self.routes:
@@ -127,6 +131,88 @@ def test_openapi_is_read_through_the_gateway_when_direct_access_is_closed(monkey
     assert openapi.status == pc.OK
     assert "2 paths" in openapi.detail
     assert report.verdict == "ok"
+
+
+DUMMY_API_KEY = "test-key-not-secret"
+
+
+def _closed_backend() -> FakeHttp:
+    """Backend directo cerrado (#283): el catálogo solo se lee por el gateway."""
+    return _healthy(**{
+        f"{BACKEND}{pc.CATALOG_PATH}": _json(403, {"code": "GATEWAY_REQUIRED"}),
+        f"{GATEWAY}{pc.CATALOG_PATH}": _json(200, {"items": [{"product_id": "p1"}]}),
+    })
+
+
+def test_api_key_is_sent_only_to_the_gateway(monkeypatch) -> None:
+    monkeypatch.setenv("GATEWAY_API_KEY", DUMMY_API_KEY)
+    http = _closed_backend()
+    monkeypatch.setattr(pc, "fetch", http)
+
+    report = _run(http)
+
+    assert _check(report, "catalog").status == pc.OK
+    assert http.api_keys[f"{GATEWAY}{pc.CATALOG_PATH}"] == DUMMY_API_KEY
+    for url, key in http.api_keys.items():
+        if not url.startswith(GATEWAY):
+            assert key == "", url
+
+
+def test_api_key_is_not_sent_when_unset(monkeypatch) -> None:
+    monkeypatch.delenv("GATEWAY_API_KEY", raising=False)
+    http = _closed_backend()
+    monkeypatch.setattr(pc, "fetch", http)
+
+    _run(http)
+
+    assert set(http.api_keys.values()) == {""}
+
+
+def test_api_key_never_appears_in_report_or_summary(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("GATEWAY_API_KEY", DUMMY_API_KEY)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(pc, "fetch", _closed_backend())
+    report_path = tmp_path / "report.json"
+
+    code = pc.main([
+        "verify", "--mode", "monitor", "--backend-url", BACKEND,
+        "--gateway-url", GATEWAY, "--frontend-url", FRONTEND, "--report", str(report_path),
+    ])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    for output in (captured.out, captured.err, summary.read_text("utf-8"), report_path.read_text("utf-8")):
+        assert DUMMY_API_KEY not in output
+
+
+def test_fetch_adds_apikey_header_only_when_given(monkeypatch) -> None:
+    seen: list[dict[str, str]] = []
+
+    class _Resp:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(request, timeout):
+        seen.append({k.lower(): v for k, v in request.header_items()})
+        return _Resp()
+
+    monkeypatch.setattr(pc.urllib.request, "urlopen", fake_urlopen)
+
+    pc.fetch(f"{GATEWAY}/x", CORRELATION_ID, api_key=DUMMY_API_KEY)
+    pc.fetch(f"{GATEWAY}/x", CORRELATION_ID)
+
+    assert seen[0]["apikey"] == DUMMY_API_KEY
+    assert "apikey" not in seen[1]
 
 
 def test_catalog_outage_alerts_but_never_blocks_the_deployment(monkeypatch) -> None:

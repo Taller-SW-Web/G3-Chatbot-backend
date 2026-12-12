@@ -47,6 +47,7 @@ case "$GATEWAY_MODE" in
       cat <<EOF >> "${RUNTIME_DIR}/kong.yml"
 
   - name: request-transformer
+    tags: [g3-chatbot]
     config:
       remove:
         headers:
@@ -55,6 +56,47 @@ case "$GATEWAY_MODE" in
         headers:
           - 'X-Gateway-Secret:${yaml_secret}'
 EOF
+    fi
+
+    # key-auth is managed only in Konnect (outside decK, backend#364). In DB-less
+    # rollback it is rendered here, scoped to the /api/v1 routes, only when
+    # GATEWAY_API_KEY is set. The key is never echoed.
+    if [ -n "${GATEWAY_API_KEY:-}" ]; then
+      nl='
+'
+      case "$GATEWAY_API_KEY" in
+        *"$nl"*|*"$(printf '\r')"*)
+          echo "ERROR: GATEWAY_API_KEY must not contain line breaks" >&2
+          exit 1
+          ;;
+      esac
+      yaml_api_key=$(printf '%s' "$GATEWAY_API_KEY" | sed "s/'/''/g")
+      for route_name in \
+        chatbot-chat-sse chatbot-uploads chatbot-chat-reaction \
+        chatbot-auth-login chatbot-auth-register chatbot-chat-suggestions \
+        chatbot-api-v1; do
+        cat <<EOF >> "${RUNTIME_DIR}/kong.yml"
+
+  - name: key-auth
+    route: ${route_name}
+    tags: [g3-chatbot]
+    config:
+      key_names:
+        - apikey
+      hide_credentials: true
+EOF
+      done
+      cat <<EOF >> "${RUNTIME_DIR}/kong.yml"
+
+consumers:
+  - username: g3-chatbot-frontend
+    tags: [g3-chatbot]
+    keyauth_credentials:
+      - key: '${yaml_api_key}'
+        tags: [g3-chatbot]
+EOF
+    else
+      echo "WARNING: GATEWAY_API_KEY is not set; DB-less mode runs WITHOUT key-auth on /api/v1 (backend#364)." >&2
     fi
 
     export KONG_DECLARATIVE_CONFIG="${RUNTIME_DIR}/kong.yml"

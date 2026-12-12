@@ -42,6 +42,9 @@ jobs:
         # Modo monitor: nunca devuelve exit code 1. `continue-on-error` cubre
         # además un fallo del propio script para que el monitoreo no bloquee nada.
         continue-on-error: true
+        env:
+          # key-auth del gateway (#364): solo se envía a GATEWAY_URL.
+          GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
         run: |
           python3 scripts/ci/production_checks.py verify \
             --mode monitor \
