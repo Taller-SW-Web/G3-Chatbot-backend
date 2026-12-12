@@ -35,12 +35,14 @@ class FakeHttp:
         self.error = error
         self.calls: list[str] = []
         self.api_keys: dict[str, str] = {}
+        self.keyed_calls: list[tuple[str, str]] = []
 
     def __call__(
         self, url: str, correlation_id: str, timeout: float = 20.0, *, api_key: str = ""
     ) -> pc.Response:
         self.calls.append(url)
         self.api_keys[url] = api_key
+        self.keyed_calls.append((url, api_key))
         if self.error is not None:
             raise self.error
         if url in self.routes:
@@ -55,6 +57,8 @@ def _healthy(**overrides: pc.Response) -> FakeHttp:
         f"{BACKEND}/health/ready": _json(200, {"status": "ok", "database": "up"}),
         f"{BACKEND}{pc.CATALOG_PATH}": _json(200, {"items": [{"product_id": "p1"}]}),
         f"{BACKEND}{pc.GATEWAY_PROBE_PATH}": _json(403, {"code": "GATEWAY_REQUIRED"}),
+        f"{GATEWAY}{pc.CATALOG_PATH}": _json(401, {"message": "No API key found in request"}),
+        f"{FRONTEND}{pc.CATALOG_PATH}": _json(200, {"items": [{"product_id": "p1"}]}),
         f"{FRONTEND}/": pc.Response(200, b"<html>ok</html>"),
     }
     routes.update(overrides)
@@ -84,7 +88,8 @@ def test_healthy_production_is_ok(monkeypatch) -> None:
 
     assert report.verdict == "ok", [check.detail for check in report.problems]
     assert {check.name for check in report.checks} == {
-        "liveness", "openapi", "readiness", "catalog", "gateway_guard", "frontend",
+        "liveness", "openapi", "readiness", "catalog", "gateway_guard",
+        "gateway_key_auth", "frontend",
     }
     assert f"{BACKEND}/health" in http.calls
     assert f"{FRONTEND}/" in http.calls
@@ -152,8 +157,8 @@ def test_api_key_is_sent_only_to_the_gateway(monkeypatch) -> None:
     report = _run(http)
 
     assert _check(report, "catalog").status == pc.OK
-    assert http.api_keys[f"{GATEWAY}{pc.CATALOG_PATH}"] == DUMMY_API_KEY
-    for url, key in http.api_keys.items():
+    assert (f"{GATEWAY}{pc.CATALOG_PATH}", DUMMY_API_KEY) in http.keyed_calls
+    for url, key in http.keyed_calls:
         if not url.startswith(GATEWAY):
             assert key == "", url
 
