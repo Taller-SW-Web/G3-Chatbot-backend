@@ -58,6 +58,13 @@ _DEFAULT_COUPON_ATTEMPTS = CouponAttempts()
 _COUPON_SIN_CAMBIAR = object()
 
 
+_NOT_SELLABLE_TEXT = {
+    "SKU_AGOTADO": "Ese producto está agotado por ahora.",
+}
+
+_SELECTOR_AVAILABILITY = {"DISPONIBLE", "STOCK_BAJO", "AGOTADO", "INDETERMINADO"}
+
+
 def _first_error(results) -> BaseException | None:
     """First failure in call order: concurrent reads keep the sequential precedence."""
     return next(
@@ -402,7 +409,8 @@ class ManageCartUseCase:
         sku_value, detail, variant = resolved
         if sku_value is None:
             if isinstance(variant, dict) and variant.get("faltantes"):
-                raise self._variant_required_error(detail, variant, quantity)
+                options = await self._variant_options(detail, live)
+                raise self._variant_required_error(detail, variant, quantity, options)
             raise CartError(
                 "PRODUCTO_NO_DISPONIBLE", "could not resolve a sellable SKU"
             )
@@ -418,7 +426,14 @@ class ManageCartUseCase:
             raise CartError(
                 "LIMITE_CANTIDAD", "Tu carrito llegó al máximo de 20 productos distintos"
             )
-        warning, price = await self._sell_checks(sku_value, current + quantity, live)
+        try:
+            warning, price = await self._sell_checks(sku_value, current + quantity, live)
+        except CartError as exc:
+            if exc.code == "SKU_AGOTADO":
+                raise await self._exhausted_variant_error(
+                    detail, sku_value, quantity, live
+                ) from exc
+            raise
         price_row = live.price(sku_value)
         if conversation_id is not None and price_row is not None:
             projection = price_projection(price_row)
@@ -906,7 +921,16 @@ class ManageCartUseCase:
         match = next((row for row in availability if row.get("sku") == sku), None)
         projection = self._stock.check_row(match)
         if not projection.ok:
-            raise CartError(projection.code, f"sku {sku} is not sellable")
+            # Technical detail stays in the log; the customer gets Spanish text.
+            logger.info(
+                "cart sku rejected code=%s correlation_id=%s",
+                projection.code,
+                correlation_id_var.get(),
+            )
+            raise CartError(
+                projection.code,
+                _NOT_SELLABLE_TEXT.get(projection.code, GENERIC_UNAVAILABLE_TEXT),
+            )
         verdict = next((row for row in verdicts if row.get("sku") == sku), None)
         quantity = self._stock.check_quantity((verdict or {}).get("result"))
         if not quantity.ok:
@@ -1105,7 +1129,8 @@ class ManageCartUseCase:
 
     @classmethod
     def _variant_required_error(
-        cls, detail: dict[str, Any], variant: dict[str, Any], quantity: int = 1
+        cls, detail: dict[str, Any], variant: dict[str, Any], quantity: int = 1,
+        variantes: list[dict[str, Any]] | None = None,
     ) -> CartError:
         """Build the VARIANTE_REQUERIDA error with product identity for the selector.
 
@@ -1121,16 +1146,119 @@ class ManageCartUseCase:
             if product_name
             else f"¿En qué {missing} lo buscas?"
         )
+        data: dict[str, Any] = {
+            "product_id": detail.get("product_id"),
+            "name": product_name or None,
+            "image": cls._main_image(detail),
+            "faltantes": faltantes,
+            "seleccion": variant.get("seleccion", {}),
+            "cantidad": quantity,
+        }
+        if variantes:
+            data["variantes"] = variantes
+        return CartError("VARIANTE_REQUERIDA", prompt, data)
+
+    async def _variant_options(
+        self, detail: dict[str, Any], live: CartLiveReads,
+        exhausted_sku: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Selector options with their availability, from ONE batched read.
+
+        A failed read never blocks the selector: the options go out with
+        `availability: None` (never assumed AGOTADO). `exhausted_sku` is a SKU
+        this operation already saw rejected as AGOTADO.
+        """
+        rows = [
+            row for row in normalize_detail(detail)["variants"]
+            if isinstance(row, dict) and row.get("sku")
+        ]
+        skus = [str(row["sku"]) for row in rows]
+        statuses: dict[str, str] = {}
+        if skus:
+            try:
+                for row in await self._availability_rows(skus, live):
+                    if isinstance(row, dict) and row.get("status") in _SELECTOR_AVAILABILITY:
+                        statuses[str(row.get("sku"))] = row["status"]
+            except Exception as exc:
+                module, status, code = failure_summary(exc, default_module="products")
+                logger.warning(
+                    "cart selector availability failed module=%s status=%s code=%s correlation_id=%s",
+                    module,
+                    status,
+                    code,
+                    correlation_id_var.get(),
+                )
+        if exhausted_sku is not None:
+            statuses[exhausted_sku] = "AGOTADO"
+        return [
+            {
+                "sku": str(row["sku"]),
+                "talla": row.get("talla"),
+                "color": row.get("color"),
+                "availability": statuses.get(str(row["sku"])),
+            }
+            for row in rows
+        ]
+
+    async def _exhausted_variant_error(
+        self, detail: dict[str, Any], sku: str, quantity: int, live: CartLiveReads
+    ) -> CartError:
+        """Friendly answer for an AGOTADO variant (validacion-stock, tarjetas-detalle-producto).
+
+        With other variants left it re-opens the selector without the exhausted
+        attribute; with none left it just says so. No quantities, no SKU text.
+        """
+        raw_name = detail.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        of_product = f" de {name}" if name else ""
+        options = await self._variant_options(detail, live, exhausted_sku=sku)
+        chosen = next((row for row in options if row["sku"] == sku), None)
+        if chosen is None:
+            return CartError("SKU_AGOTADO", f"Ese producto{of_product} está agotado por ahora.")
+        remaining = [
+            row for row in options
+            if row["sku"] != sku and row["availability"] != "AGOTADO"
+        ]
+        if not remaining:
+            if len(options) > 1:
+                return CartError(
+                    "SKU_AGOTADO", f"{name or 'Este producto'} está agotado en todas sus tallas."
+                )
+            return CartError("SKU_AGOTADO", f"{name or 'Este producto'} está agotado por ahora.")
+        selection = {
+            key: str(chosen[key]).strip()
+            for key in ("talla", "color") if chosen.get(key)
+        }
+        kept = {
+            key: value for key, value in selection.items()
+            if any(
+                isinstance(row.get(key), str) and row[key].casefold() == value.casefold()
+                for row in remaining
+            )
+        }
+        if len(kept) == 2:
+            del kept["color"]  # the pair is exhausted: ask for the color again
+        missing = [key for key in selection if key not in kept]
+        if "talla" in selection:
+            label = f"La talla {selection['talla']}"
+            if "color" in selection:
+                label += f" ({selection['color']})"
+            verb = "agotada"
+        elif "color" in selection:
+            label, verb = f"El color {selection['color']}", "agotado"
+        else:
+            label, verb = "Esa opción", "agotada"
         return CartError(
             "VARIANTE_REQUERIDA",
-            prompt,
+            f"{label}{of_product} está {verb}. Elige otra opción:",
             {
                 "product_id": detail.get("product_id"),
-                "name": product_name or None,
-                "image": cls._main_image(detail),
-                "faltantes": faltantes,
-                "seleccion": variant.get("seleccion", {}),
+                "name": name or None,
+                "image": self._main_image(detail),
+                "faltantes": missing,
+                "seleccion": kept,
                 "cantidad": quantity,
+                "variantes": options,
             },
         )
 

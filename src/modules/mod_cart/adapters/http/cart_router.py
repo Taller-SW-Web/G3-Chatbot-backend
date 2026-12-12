@@ -144,6 +144,7 @@ def create_cart_router(cart_provider) -> APIRouter:
                     "cantidad": result.get("cantidad", 1),
                     "name": selector.get("name"),
                     "image": selector.get("image"),
+                    **({"variantes": selector["variantes"]} if selector.get("variantes") else {}),
                 },
             )
         return {"mensaje": result["texto"], "carrito": result["bloques"][0]["datos"]}

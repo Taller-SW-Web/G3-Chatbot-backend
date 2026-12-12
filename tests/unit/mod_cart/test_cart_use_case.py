@@ -100,10 +100,12 @@ async def test_add_out_of_stock_rejects():
     cart_uc, conversations = make_cart_use_case(
         {"NIK-REV7-42-NEG": "AGOTADO"})
     owned(cart_uc, conversations)
-    with pytest.raises(CartError) as error:
-        await cart_uc.add(make_caller(), CONVERSATION_ID,
-                          sku="NIK-REV7-42-NEG", quantity=1)
-    assert error.value.code in ("SKU_AGOTADO", "STOCK_INSUFICIENTE")
+    result = await cart_uc.add(make_caller(), CONVERSATION_ID,
+                               sku="NIK-REV7-42-NEG", quantity=1)
+    # Rejected, never added: the customer gets the selector with friendly text.
+    assert result["requiere_variante"] is True
+    view = await cart_uc.view(make_caller(), CONVERSATION_ID)
+    assert view["bloques"][0]["datos"]["lineas"] == []
 
 
 @pytest.mark.asyncio
@@ -737,3 +739,115 @@ async def test_quantity_over_cap_explains_the_limit():
     assert error.value.detail == "El máximo por producto es 10 unidades."
     assert error.value.data == {"cantidad_solicitada": 11, "cantidad_maxima": 10}
 
+
+
+# -- Selector de variante con tallas agotadas ----------------------------------
+
+VARIANT_SKUS = ("NIK-REV7-42-NEG", "NIK-REV7-42-BLA", "NIK-REV7-43-NEG")
+
+
+@pytest.mark.asyncio
+async def test_selector_lists_variants_with_their_availability():
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-43-NEG": "AGOTADO",
+                                                 "NIK-REV7-42-NEG": "STOCK_BAJO",
+                                                 "NIK-REV7-42-BLA": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", quantity=1)
+    variantes = result["bloques"][0]["datos"]["variantes"]
+    assert {row["sku"] for row in variantes} == set(VARIANT_SKUS)
+    by_sku = {row["sku"]: row for row in variantes}
+    assert by_sku["NIK-REV7-43-NEG"] == {
+        "sku": "NIK-REV7-43-NEG", "talla": "43", "color": "negro",
+        "availability": "AGOTADO"}
+    assert by_sku["NIK-REV7-42-NEG"]["availability"] == "STOCK_BAJO"
+    assert by_sku["NIK-REV7-42-BLA"]["availability"] == "DISPONIBLE"
+
+
+@pytest.mark.asyncio
+async def test_selector_reads_availability_in_one_batch():
+    cart_uc, conversations = make_cart_use_case()
+    owned(cart_uc, conversations)
+    calls = []
+    original = cart_uc._inventory.get_availability
+
+    async def spy(skus, **kwargs):
+        calls.append(list(skus))
+        return await original(skus, **kwargs)
+
+    cart_uc._inventory.get_availability = spy
+    await cart_uc.add(make_caller(), CONVERSATION_ID, product_id="prod-001")
+    assert len(calls) == 1
+    assert set(calls[0]) == set(VARIANT_SKUS)
+
+
+@pytest.mark.asyncio
+async def test_selector_survives_an_availability_read_failure():
+    cart_uc, conversations = make_cart_use_case()
+    owned(cart_uc, conversations)
+
+    async def broken(skus, **kwargs):
+        raise ModuleUnavailableError("products")
+
+    cart_uc._inventory.get_availability = broken
+    result = await cart_uc.add(
+        make_caller(), CONVERSATION_ID, product_id="prod-001", quantity=1)
+    assert result["requiere_variante"] is True
+    variantes = result["bloques"][0]["datos"]["variantes"]
+    assert len(variantes) == 3
+    assert all(row["availability"] is None for row in variantes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_sku", [True, False])
+async def test_adding_an_exhausted_variant_reopens_the_selector(by_sku):
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-43-NEG": "AGOTADO"})
+    owned(cart_uc, conversations)
+    if by_sku:
+        kwargs = {"sku": "NIK-REV7-43-NEG", "product_id": "prod-001"}
+    else:
+        kwargs = {"product_id": "prod-001", "size": "43", "color": "negro"}
+    result = await cart_uc.add(make_caller(), CONVERSATION_ID, quantity=2, **kwargs)
+    assert result["code"] == "OK"
+    assert result["requiere_variante"] is True
+    assert result["texto"] == (
+        "La talla 43 (negro) de Nike Revolution 7 está agotada. Elige otra opción:")
+    assert "sku" not in result["texto"].lower()
+    assert "sellable" not in result["texto"]
+    block = result["bloques"][0]
+    assert block["tipo"] == "SELECTOR_VARIANTE"
+    datos = block["datos"]
+    assert datos["product_id"] == "prod-001"
+    assert datos["name"] == "Nike Revolution 7"
+    assert datos["cantidad"] == 2
+    assert datos["faltantes"] == ["talla"]
+    assert datos["seleccion"] == {"color": "negro"}
+    by_sku_status = {row["sku"]: row["availability"] for row in datos["variantes"]}
+    assert by_sku_status["NIK-REV7-43-NEG"] == "AGOTADO"
+    # Nothing was added to the cart.
+    view = await cart_uc.view(make_caller(), CONVERSATION_ID)
+    assert view["bloques"][0]["datos"]["lineas"] == []
+
+
+@pytest.mark.asyncio
+async def test_all_variants_exhausted_says_so_without_a_selector():
+    cart_uc, conversations = make_cart_use_case(
+        {sku: "AGOTADO" for sku in VARIANT_SKUS})
+    owned(cart_uc, conversations)
+    with pytest.raises(CartError) as error:
+        await cart_uc.add(make_caller(), CONVERSATION_ID, sku="NIK-REV7-43-NEG",
+                          product_id="prod-001", quantity=1)
+    assert error.value.code == "SKU_AGOTADO"
+    assert error.value.detail == "Nike Revolution 7 está agotado en todas sus tallas."
+    assert "requiere_variante" not in error.value.data
+
+
+@pytest.mark.asyncio
+async def test_exhausted_sku_has_no_technical_text():
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-42-NEG": "AGOTADO"})
+    owned(cart_uc, conversations)
+    result = await cart_uc.add(make_caller(), CONVERSATION_ID,
+                               sku="NIK-REV7-42-NEG", quantity=1)
+    assert result["texto"].endswith("está agotada. Elige otra opción:")
+    assert "sku" not in result["texto"].lower()
+    assert "sellable" not in result["texto"]
