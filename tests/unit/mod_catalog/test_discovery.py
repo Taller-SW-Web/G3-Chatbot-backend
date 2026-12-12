@@ -126,6 +126,8 @@ async def test_cross_sell_persistence_once_silence_resume_and_no_leakage():
     uc, ctx = service({"SKU1": "INDETERMINADO", "SKU2": "AGOTADO"})
     rows = await uc.cross_sell("0", ctx)
     assert len(rows[0]["datos"]["productos"]) == 1
+    # Only the carousel: no "No, gracias" chip (#389); the text still silences.
+    assert [row["tipo"] for row in rows] == ["CARRUSEL_PRODUCTOS"]
     reloaded = ManageCatalogUseCase(uc._catalog, uc._inventory, uc._conversation_context, uc._uow)
     assert await reloaded.cross_sell("0", ctx) == []
     await reloaded.silence(EmptyArguments(), ctx)
