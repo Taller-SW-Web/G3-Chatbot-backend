@@ -29,6 +29,7 @@ OUTBOX_DISPATCH_MODES = ("direct", "broker")
 RABBITMQ_URL_SCHEMES = ("amqp", "amqps")
 MODULE_MODES = ("fake", "http")
 EMAIL_MODES = ("smtp", "api", "fake")
+PHONE_OTP_CHANNELS = ("sms", "email")
 DEFAULT_EMAIL_SENDER = "Botleta <no-reply@g3-chatbot.local>"
 DEFAULT_EMAIL_API_URL = "https://api.resend.com/emails"
 MODULES = ("security", "products", "sales", "dispatch")
@@ -221,6 +222,8 @@ class Settings:
     phone_otp_max_attempts: int = 3
     phone_otp_max_sends: int = 3
     phone_otp_send_window_seconds: int = 900
+    # `sms` simulates the provider; `email` uses the SPEC-16 sender (SPEC-04).
+    phone_otp_channel: str = "sms"
     # Test-only: return the simulated OTP in the response (SPEC-04 RNF).
     modo_qa: bool = False
     # SPEC-23: private attachment storage (local adapter until Supabase is wired).
@@ -272,6 +275,8 @@ class Settings:
                 )
         if self.outbox_dispatch_mode not in OUTBOX_DISPATCH_MODES:
             raise ValueError(f"OUTBOX_DISPATCH_MODE must be one of {', '.join(OUTBOX_DISPATCH_MODES)}")
+        if self.phone_otp_channel not in PHONE_OTP_CHANNELS:
+            raise ValueError(f"PHONE_OTP_CHANNEL must be one of {', '.join(PHONE_OTP_CHANNELS)}")
         if self.outbox_dispatch_mode == "broker":
             if not self.rabbitmq_url:
                 raise ValueError("OUTBOX_DISPATCH_MODE=broker requires RABBITMQ_URL")
@@ -356,6 +361,10 @@ class Settings:
             problems.append("EMAIL_MODE=fake (confirmation e-mails are not delivered)")
         if self.phone_otp_secret in ("", DEV_PHONE_OTP_SECRET):
             problems.append("PHONE_OTP_SECRET is unset (public dev constant in use)")
+        if self.phone_otp_channel == "email" and self.email_mode == "fake":
+            problems.append(
+                "PHONE_OTP_CHANNEL=email with EMAIL_MODE=fake (verification codes are not delivered)"
+            )
         if self.app_role != "consumer" and self.attachment_signing_secret in ("", DEV_ATTACHMENT_SECRET):
             problems.append("ATTACHMENT_SIGNING_SECRET is unset (public dev constant in use)")
         if not self.cookie_secure:
@@ -608,6 +617,7 @@ def _build_settings(app_role: str = "api") -> Settings:
         phone_otp_send_window_seconds=_number(
             "PHONE_OTP_SEND_WINDOW_SECONDS", "900", int, minimum=60
         ),
+        phone_otp_channel=_choice("PHONE_OTP_CHANNEL", "sms", PHONE_OTP_CHANNELS),
         modo_qa=_flag("MODO_QA"),
         attachment_storage=_choice("ATTACHMENT_STORAGE", "local", ("local", "supabase")),
         allow_local_attachments=_flag("ALLOW_LOCAL_ATTACHMENTS"),

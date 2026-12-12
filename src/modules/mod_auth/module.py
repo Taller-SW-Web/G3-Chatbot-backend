@@ -21,7 +21,11 @@ from src.shared.infrastructure.auth.providers import (
 )
 from src.shared.infrastructure.config.settings import get_settings
 from src.shared.infrastructure.db.connection import get_session
-from src.shared.infrastructure.di.capabilities import CART_MERGE, CHECKOUT_DOCUMENT
+from src.shared.infrastructure.di.capabilities import (
+    CART_MERGE,
+    CHECKOUT_DOCUMENT,
+    EMAIL_OTP_NOTIFIER,
+)
 from src.shared.infrastructure.di.registry import registry
 from src.shared.infrastructure.http.dependencies.rate_limiter import provide_rate_limiter
 from src.shared.infrastructure.http.router_options import RouterOptions
@@ -37,7 +41,7 @@ from src.shared.infrastructure.persistence.unit_of_work import SqlAlchemyUnitOfW
 # Capabilities registered by other modules; optional because auth is the base of
 # the dependency graph and must serve sessions without them. The composition
 # root logs their absence and `/health` reports it (H-08).
-OPTIONAL_CAPABILITIES = (CART_MERGE, CHECKOUT_DOCUMENT)
+OPTIONAL_CAPABILITIES = (CART_MERGE, CHECKOUT_DOCUMENT, EMAIL_OTP_NOTIFIER)
 
 
 class _NoCheckoutDocument:
@@ -104,6 +108,12 @@ def provide_phone_service(
 ) -> ManagePhoneVerificationUseCase:
     """Local OTP verification (SPEC-04), independent from Seguridad."""
     settings = get_settings()
+    channel = settings.phone_otp_channel
+    email_notifier = (
+        registry.resolve(EMAIL_OTP_NOTIFIER, settings)
+        if channel == "email" and registry.is_registered(EMAIL_OTP_NOTIFIER)
+        else None
+    )
     return ManagePhoneVerificationUseCase(
         security=provide_security_port(settings),
         otp_store=PhoneOtpPostgresAdapter(session),
@@ -116,6 +126,8 @@ def provide_phone_service(
         max_sends=settings.phone_otp_max_sends,
         send_window_seconds=settings.phone_otp_send_window_seconds,
         modo_qa=settings.modo_qa,
+        channel=channel,
+        email_notifier=email_notifier,
     )
 
 

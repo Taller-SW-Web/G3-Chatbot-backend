@@ -218,40 +218,68 @@ async def test_checkout_consultas_estado_e_intentos(postgres_session):
     assert await adapter.incrementar_intentos(checkout.id) is None
 
 
-async def test_latest_document_usa_el_snapshot_del_ultimo_contacto(postgres_session):
-    carrito = await CartPostgresAdapter(postgres_session).crear_para_cliente(uuid.uuid4())
-    cart_id = carrito.id
+async def test_latest_document_solo_considera_compras_completadas(postgres_session):
+    carritos = CartPostgresAdapter(postgres_session)
+    cart_id = (await carritos.crear_para_cliente(uuid.uuid4())).id
     cliente = uuid.uuid4()
     adapter = CheckoutPostgresAdapter(postgres_session)
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
+    async def carrito_nuevo():
+        # Un PAYMENT_APPROVED sigue "vivo": cada uno necesita su propio carrito.
+        return (await carritos.crear_para_cliente(uuid.uuid4())).id
+
+    def con_documento(numero, tipo="DNI"):
+        return {"contacto": {"tipoDocumento": tipo, "numeroDocumento": numero}}
+
     assert await adapter.latest_document(cliente) is None
 
-    sin_documento = await adapter.guardar(nuevo_checkout(cart_id, cliente, "key-1", created_at=t0))
-    assert await adapter.latest_document(cliente) is None
-
-    await adapter.marcar_estado(sin_documento.id, "FAILED")
-    # Contacto incompleto (sin numeroDocumento) pero más reciente: no se expone.
-    incompleto = await adapter.guardar(nuevo_checkout(
-        cart_id,
-        cliente,
-        "key-2",
-        created_at=t0 + timedelta(minutes=1),
-        summary={"contacto": {"tipoDocumento": "DNI"}},
+    # Pendiente: aun no es una compra completada, aunque traiga documento.
+    pendiente = await adapter.guardar(nuevo_checkout(
+        cart_id, cliente, "key-1", created_at=t0, summary=con_documento("11111111")
     ))
     assert await adapter.latest_document(cliente) is None
 
-    # Un solo checkout vivo por carrito: el anterior pasa a FAILED antes del nuevo.
-    await adapter.marcar_estado(incompleto.id, "FAILED")
+    # FAILED y EXPIRED se ignoran.
+    await adapter.marcar_estado(pendiente.id, "FAILED")
+    assert await adapter.latest_document(cliente) is None
+    expirado = await adapter.guardar(nuevo_checkout(
+        cart_id, cliente, "key-2", created_at=t0 + timedelta(minutes=1), summary=con_documento("22222222")
+    ))
+    await adapter.marcar_estado(expirado.id, "EXPIRED")
+    assert await adapter.latest_document(cliente) is None
 
-    # El más reciente sí trae el documento completo.
-    await adapter.guardar(nuevo_checkout(
-        cart_id,
+    # Pago aprobado sin numeroDocumento: completado pero sin documento que exponer.
+    aprobado_sin_documento = await adapter.guardar(nuevo_checkout(
+        await carrito_nuevo(),
         cliente,
         "key-3",
         created_at=t0 + timedelta(minutes=2),
-        summary={"contacto": {"tipoDocumento": "DNI", "numeroDocumento": "12345678"}},
+        summary={"contacto": {"tipoDocumento": "DNI"}},
     ))
-    assert await adapter.latest_document(cliente) == {"tipo": "DNI", "numero": "12345678"}
+    await adapter.marcar_estado(aprobado_sin_documento.id, "PAYMENT_APPROVED")
+    assert await adapter.latest_document(cliente) is None
+
+    # Compra completada (pago aprobado) con documento: es la fuente.
+    aprobado = await adapter.guardar(nuevo_checkout(
+        await carrito_nuevo(), cliente, "key-4", created_at=t0 + timedelta(minutes=3), summary=con_documento("33333333")
+    ))
+    await adapter.marcar_estado(aprobado.id, "PAYMENT_APPROVED")
+    assert await adapter.latest_document(cliente) == {"tipo": "DNI", "numero": "33333333"}
+
+    # Un intento posterior fallido no desplaza a la ultima compra completada.
+    posterior = await adapter.guardar(nuevo_checkout(
+        cart_id, cliente, "key-5", created_at=t0 + timedelta(minutes=4), summary=con_documento("44444444")
+    ))
+    await adapter.marcar_estado(posterior.id, "FAILED")
+    assert await adapter.latest_document(cliente) == {"tipo": "DNI", "numero": "33333333"}
+
+    # Entre dos completadas gana la mas reciente; CONFIRMED tambien cuenta.
+    confirmado = await adapter.guardar(nuevo_checkout(
+        cart_id, cliente, "key-6", created_at=t0 + timedelta(minutes=5), summary=con_documento("55555555", "CE")
+    ))
+    await adapter.marcar_estado(confirmado.id, "CONFIRMED")
+    assert await adapter.latest_document(cliente) == {"tipo": "CE", "numero": "55555555"}
+
     # Otro cliente no ve este documento.
     assert await adapter.latest_document(uuid.uuid4()) is None

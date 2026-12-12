@@ -25,6 +25,9 @@ from src.shared.infrastructure.http.problem import ProblemError
 class SolicitarOtpOut(BaseModel):
     enviado: bool = True
     celularEnmascarado: str
+    # `sms` (simulated) or `email` (SPEC-16 sender); the UI uses it for the copy.
+    canal: str = "sms"
+    correoEnmascarado: str | None = None
     expiraEn: str
     # Only with MODO_QA=true (SPEC-04 RNF, test mechanism).
     codigo: str | None = None

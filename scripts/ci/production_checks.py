@@ -52,6 +52,8 @@ FAILED = "failed"
 BAD_STATES = {WARN, FAILED}
 
 GATEWAY_REQUIRED = "GATEWAY_REQUIRED"
+GATEWAY_API_KEY_ENV = "GATEWAY_API_KEY"
+GATEWAY_API_KEY_HEADER = "apikey"
 CATALOG_PATH = "/api/v1/catalogo/productos?pagina=1&tamanio=1"
 GATEWAY_PROBE_PATH = "/api/v1/sesion/perfil"
 CHECK_NAMES = ("deployment", "liveness", "openapi", "readiness", "catalog", "gateway_guard", "frontend")
@@ -115,17 +117,22 @@ class Response:
             return None
 
 
-def fetch(url: str, correlation_id: str, timeout: float = 20.0) -> Response:
-    """GET sin redirecciones; un 4xx/5xx se devuelve, un fallo de red se propaga."""
-    request = urllib.request.Request(
-        url,
-        headers={
-            "X-Correlation-Id": correlation_id,
-            "User-Agent": USER_AGENT,
-            "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
-        },
-        method="GET",
-    )
+def fetch(
+    url: str, correlation_id: str, timeout: float = 20.0, *, api_key: str = ""
+) -> Response:
+    """GET sin redirecciones; un 4xx/5xx se devuelve, un fallo de red se propaga.
+
+    ``api_key`` se envía como cabecera ``apikey`` (key-auth del gateway, #364);
+    solo se pasa en las peticiones al gateway y nunca se registra.
+    """
+    headers = {
+        "X-Correlation-Id": correlation_id,
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
+    }
+    if api_key:
+        headers[GATEWAY_API_KEY_HEADER] = api_key
+    request = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return Response(response.status, response.read(), dict(response.headers))
@@ -190,7 +197,10 @@ def _public_read(backend: str, gateway: str, path: str, correlation_id: str) -> 
     """
     response = fetch(f"{backend}{path}", correlation_id)
     if response.status == 403 and _code(response) == GATEWAY_REQUIRED and gateway:
-        return fetch(f"{gateway}{path}", correlation_id)
+        # key-auth del gateway (#364): la clave solo viaja hacia Kong.
+        return fetch(
+            f"{gateway}{path}", correlation_id, api_key=os.getenv(GATEWAY_API_KEY_ENV, "")
+        )
     return response
 
 
