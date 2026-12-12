@@ -66,6 +66,16 @@ class SearchArguments(ToolArguments):
     ] | None = None
     precioMin: Money | None = None
     precioMax: Money | None = None
+    precioExacto: bool | None = Field(
+        default=None,
+        strict=True,
+        description=(
+            "True solo si el cliente pide expresamente un precio exacto "
+            "(«exactamente 400»). Para «de 400» o «alrededor de 400» deja "
+            "precioMin y precioMax iguales y este campo en false/null: el "
+            "servidor amplía el rango ±10% y ordena por cercanía."
+        ),
+    )
     pagina: PositiveInt = 1
     tamanio: Annotated[int, Field(strict=True, ge=1, le=10)] = 10
     canal: Literal["CHATBOT"] = "CHATBOT"
