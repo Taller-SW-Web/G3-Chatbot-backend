@@ -189,18 +189,26 @@ class DiscoveryMixin:
         candidates = []
         activity = fold(profile["actividad"])
         query = {"correr": "running", "trotar": "running", "gym": "gimnasio"}.get(activity, activity)
+        # The activity word ("running") only describes the main category (footwear).
+        # Socks and shirts never say it, so the complementary categories search
+        # without it; otherwise an outfit came back as shoes only (#386).
+        searched = category_ids[:3] or [None]
         pages = await asyncio.gather(*(self._catalog.search_products(category_id=category_id,
-            q=query, size=10) for category_id in category_ids[:3] or [None]), return_exceptions=True)
+            q=query if index == 0 else None, size=10) for index, category_id in enumerate(searched)),
+            return_exceptions=True)
         errors = [page for page in pages if isinstance(page, Exception)]
         rate_limit = next((error for error in errors if getattr(error, "status", None) == 429), None)
         if rate_limit is not None:
             raise self.map_module_error(rate_limit)
         if len(errors) == len(pages):
             raise self.map_module_error(errors[0])
-        for page in pages:
+        groups: dict[str, int] = {}
+        for index, page in enumerate(pages):
             if isinstance(page, Exception):
                 continue
             candidates.extend(page.get("items", []))
+            for row in page.get("items", []):
+                groups.setdefault(str(row["product_id"]), index)
         unique = {str(row["product_id"]): row for row in candidates}
         summaries = PartialRows(partial=bool(errors))
         summary_errors = []
@@ -220,6 +228,7 @@ class DiscoveryMixin:
                 break
         if summary_errors and not summaries:
             raise self.map_module_error(summary_errors[-1])
+        summaries.groups = groups
         return summaries, normalizer
 
     @staticmethod
@@ -255,7 +264,7 @@ class DiscoveryMixin:
                         row["brand_id"] == picks[index]["brand_id"] for row in picks) > 1), None)
                 if replace_at is not None:
                     picks[replace_at] = alternative
-        return picks
+        return _cover_groups(picks, eligible, getattr(summaries, "groups", None) or {})
 
     async def _merge_recommendation_memory(self, conversation_id, updates):
         if conversation_id is None:
@@ -319,3 +328,32 @@ class DiscoveryMixin:
         # No "No, gracias" chip (#389): the customer just keeps chatting. Saying
         # "no, gracias" still silences complements (SPEC-07 Req. 3, silenciar_complementos).
         return [block("CARRUSEL_PRODUCTOS", {"variant": "cross_sell", "titulo": "¿Te interesa complementarlo?", "productos": picks})]
+
+
+def _cover_groups(picks: list[dict], eligible: list[dict], groups: dict[str, int]) -> list[dict]:
+    """At least one pick per searched category with stock (SPEC-07 Req. 1, #386).
+
+    "running" searches footwear and, as an option, socks and technical shirts:
+    each missing category takes the place of the last pick of the category
+    with most picks, or fills a free slot (max 5).
+    """
+    for group in sorted(set(groups.values())):
+        if any(groups.get(row["product_id"]) == group for row in picks):
+            continue
+        candidate = next((row for row in eligible if groups.get(row["product_id"]) == group), None)
+        if candidate is None:
+            continue
+        if len(picks) < 5:
+            picks.append(candidate)
+            continue
+        counts: dict[int | None, int] = {}
+        for row in picks:
+            key = groups.get(row["product_id"])
+            counts[key] = counts.get(key, 0) + 1
+        largest = max(counts, key=lambda key: counts[key])
+        if counts[largest] <= 1:
+            continue
+        index = max(i for i, row in enumerate(picks) if groups.get(row["product_id"]) == largest)
+        picks[index] = candidate
+    return picks
+

@@ -6,6 +6,8 @@ class PartialRows(list):
         super().__init__(rows)
         self.partial = partial
         self.rate_limited = rate_limited
+        # Recommendation search index per product_id (footwear, socks, shirts).
+        self.groups: dict[str, int] = {}
 
 
 class CommercialRows(dict):
