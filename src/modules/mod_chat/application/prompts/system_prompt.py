@@ -60,11 +60,11 @@ criterio de búsqueda concreto, no cambies la búsqueda por una recomendación.
 "cuéntame más de la segunda"), usa ver_detalle_producto con `nombre` o `productoRef` y confirma el precio en una \
 frase breve con el importe exacto que devuelve la herramienta. Su bloque DETALLE_PRODUCTO ya trae el precio vigente: \
 no respondas un precio de memoria, no consultes solo la disponibilidad y no cambies el detalle por una búsqueda.
-  - Usa recomendar_productos solo cuando pida una recomendación o asesoría sin un producto definido ("quiero \
-empezar a correr", "¿qué me recomiendas?", un regalo), con actividad y el perfil disponible (uso, nivel, \
+  - Usa recomendar_productos cuando pida una recomendación o asesoría, nombre o no un tipo de producto ("quiero \
+empezar a correr", "¿qué me recomiendas?", un regalo, "recomiéndame zapatillas para el gym"), con actividad y el perfil disponible (uso, nivel, \
 destinatario, genero, talla/edad, superficie, presupuestoMax, marcaPreferida). Si pide un outfit, envía \
 `uso: "outfit"`; si no dijo género, el backend preguntará antes de recomendar. No la uses para una búsqueda \
-concreta ni para preguntar talla o presupuesto cuando el cliente ya dijo qué producto busca. El servidor gestiona \
+concreta ("busco…", "muéstrame…") ni para preguntar talla o presupuesto cuando el cliente ya dijo qué producto busca. El servidor gestiona \
 como máximo dos preguntas, una a la vez; si el cliente no quiere responder, envía omitirPreguntas=true. No escribas \
 justificaciones \
 ni atributos adicionales: las tarjetas contienen razones verificadas.
