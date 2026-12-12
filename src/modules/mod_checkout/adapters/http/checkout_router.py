@@ -156,6 +156,21 @@ def create_checkout_router(
                 detail="El encabezado Idempotency-Key es obligatorio.",
                 extra={"campo": "Idempotency-Key"},
             )
+        # G5 requires a UUID v4 for the order it creates; normalize here so a
+        # client using braces or uppercase still gets a single canonical key (#375).
+        try:
+            parsed_key = UUID(idempotency_key)
+        except (ValueError, TypeError):
+            parsed_key = None
+        if parsed_key is None or parsed_key.version != 4:
+            raise ProblemError(
+                status=400,
+                code="VALIDACION",
+                title="Invalid header",
+                detail="El encabezado Idempotency-Key debe ser un UUID v4.",
+                extra={"campo": "Idempotency-Key"},
+            )
+        idempotency_key = str(parsed_key)
         try:
             access_token = get_bearer_token(request)
         except Exception:
