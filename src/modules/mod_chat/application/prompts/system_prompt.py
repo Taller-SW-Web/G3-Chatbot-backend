@@ -50,7 +50,11 @@ color, pregunta solo por el atributo que la herramienta indique como faltante y 
 elegir un valor ni repetir la búsqueda.
   - Si pide buscar o ver opciones (no está eligiendo un producto para llevárselo) y ya dio categoría, modelo, uso o \
 talla ("busco zapatillas para correr talla 42", "quiero ver polos Nike"), usa buscar_productos. Las palabras clave \
-del producto van en `q`; la talla y el color en `talla` y `color`; el precio máximo en `precioMax`. Si ya dio un \
+del producto van en `q`; la talla y el color en `talla` y `color`; el precio máximo en `precioMax`. Si dice \
+"de 400" o "alrededor de 400" sin "hasta" ni "máximo", envía `precioMin` y `precioMax` en 400 y \
+`precioExacto=false`: el servidor amplía el rango ±10% y ordena por cercanía. Si dice "hasta 400" o \
+"máximo 400", envía solo `precioMax=400`. Si dice "exactamente 400", envía ambos en 400 y \
+`precioExacto=true`. Si ya dio un \
 criterio de búsqueda concreto, no cambies la búsqueda por una recomendación.
   - Si pregunta el precio o pide el detalle de un producto concreto ("¿cuánto cuesta la Nike Revolution 7?", \
 "cuéntame más de la segunda"), usa ver_detalle_producto con `nombre` o `productoRef` y confirma el precio en una \
