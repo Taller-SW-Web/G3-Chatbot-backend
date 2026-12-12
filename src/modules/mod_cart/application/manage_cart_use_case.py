@@ -383,7 +383,8 @@ class ManageCartUseCase:
             return texto
         datos = bloques[0].get("datos", {})
         lineas = datos.get("lineas", [])
-        return f"{texto} Tu carrito: {len(lineas)} productos · S/ {datos.get('total', 0):.2f}"
+        # Blank line: the chat renders Markdown, where a single newline is a space (#390).
+        return f"{texto}\n\n{_cart_count_text(len(lineas), datos.get('total', 0))}"
 
     async def _add_line(self, cart, conversation_id, sku, producto_ref,
                         product_id, size, color, quantity, live, added=None, name=None) -> str:
@@ -442,9 +443,15 @@ class ManageCartUseCase:
             )
         if added is not None:
             added.append(str(detail.get("product_id")))
-        prefijo = f"Agregué {detail.get('name') or sku_value} (S/ {float(price):.2f})."
-        suffix = f"{prefijo}{self._variant_suffix(variant)}"
-        return f"{suffix} {warning}" if warning else suffix
+        # "Agregué Adidas Runfalcon 3.0 (38 / Gris) · S/ 249.90.": the variant
+        # goes with the name, before the price (#390).
+        quantity_text = f"{quantity} × " if quantity > 1 else ""
+        unit = " c/u" if quantity > 1 else ""
+        message = (
+            f"Agregué {quantity_text}{detail.get('name') or sku_value}"
+            f"{self._variant_suffix(variant)} · S/ {float(price):.2f}{unit}."
+        )
+        return f"{message} {warning}" if warning else message
 
     async def _set_quantity(self, cart, item_id, item_ref, name, quantity, live) -> str:
         row = await self._resolve_line(cart, item_id, item_ref, name)
@@ -607,7 +614,7 @@ class ManageCartUseCase:
             for i, row in enumerate(rows)
         ]
         unavailable = [line for i, line in enumerate(lines_out) if not priced[i].available]
-        texto = f"Tu carrito: {len(rows)} productos · S/ {totals.total:.2f}"
+        texto = _cart_count_text(len(rows), totals.total)
         notices = list(totals.notices)
         if removed_coupon_notice is not None:
             notices.append(removed_coupon_notice)
@@ -1156,3 +1163,9 @@ class ManageCartUseCase:
         if isinstance(exc, ModuleUnavailableError):
             return CartError("SERVICIO_NO_DISPONIBLE", exc.module)
         return CartError("SERVICIO_NO_DISPONIBLE", GENERIC_UNAVAILABLE_TEXT)
+
+
+def _cart_count_text(lines: int, total) -> str:
+    """"Tu carrito: 1 producto · S/ 249.90" (SPEC-11), singular for one line."""
+    noun = "producto" if lines == 1 else "productos"
+    return f"Tu carrito: {lines} {noun} · S/ {float(total):.2f}"
