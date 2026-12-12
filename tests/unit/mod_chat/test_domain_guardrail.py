@@ -400,3 +400,12 @@ def test_system_prompt_guides_image_based_product_search():
     assert "idénticos, iguales o exactos" in prompt
     assert "opciones cercanas" in prompt
     assert "una sola pregunta aclaratoria y no uses herramientas" in prompt
+
+
+def test_prompt_explains_quantity_cap_and_stock_without_counts():
+    """#391: the 10-unit cap is stated before adding; stock counts are never invented."""
+    prompt = build_system_prompt("Botleta", first_reply=False)
+    assert "como máximo 10 unidades" in prompt
+    assert "dilo antes de agregar" in prompt
+    assert "no digas cuántas unidades quedan" in prompt
+
