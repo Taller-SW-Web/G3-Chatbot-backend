@@ -208,6 +208,8 @@ class ManageCatalogUseCase(DiscoveryMixin):
         partial = False
         sent_q = filters.q
         siguiente = None
+        requested_args = args
+        args, price_center = self._price_window(args)
         if discover_offers:
             summaries, total, exhausted, pages_scanned, partial = await self._discover_offer_products(args, filters, deadline_at=deadline_at)
             if home_offer_discovery and not summaries:
@@ -225,7 +227,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
                         + (" La búsqueda es parcial; puede haber más ofertas." if not exhausted else "")
                         + " Prueba quitando un filtro o buscando por categoría."
                     ),
-                    "bloques": self._relaxation_block(args, filters, categories, brands),
+                    "bloques": self._relaxation_block(requested_args, filters, categories, brands),
                 }
             scope = "catalog" if exhausted else "scanned_pages"
             text = (f"Encontré {total} productos en oferta en el catálogo con esos filtros."
@@ -246,6 +248,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 alternatives = await self._nearby_alternatives(
                     args, filters, categories, brands,
                     conversation_id=conversation_id, memory=memory, deadline_at=deadline_at,
+                    price_center=price_center,
                 )
                 if alternatives is not None:
                     return alternatives
@@ -257,7 +260,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
                         "No encontré productos con esos filtros. "
                         "Prueba quitando un filtro o buscando por categoría."
                     ),
-                    "bloques": self._relaxation_block(args, filters, categories, brands),
+                    "bloques": self._relaxation_block(requested_args, filters, categories, brands),
                 }
             local_filter = args.talla is not None or args.color is not None
             summaries = await self._summarize(
@@ -275,6 +278,7 @@ class ManageCatalogUseCase(DiscoveryMixin):
                 alternatives = await self._nearby_alternatives(
                     args, filters, categories, brands,
                     conversation_id=conversation_id, memory=memory, deadline_at=deadline_at,
+                    price_center=price_center,
                 )
                 if alternatives is not None:
                     return alternatives
@@ -287,13 +291,28 @@ class ManageCatalogUseCase(DiscoveryMixin):
                         "No encontré productos con esos filtros en esta página. "
                         "Prueba quitando un filtro o buscando por categoría."
                     ),
-                    "bloques": self._relaxation_block(args, filters, categories, brands),
+                    "bloques": self._relaxation_block(requested_args, filters, categories, brands),
                 }
+            if price_center is not None:
+                summaries.sort(
+                    key=lambda row: (
+                        abs(float(row.get("price")) - price_center)
+                        if row.get("price") is not None else float("inf"),
+                        float(row.get("price") or 0),
+                    )
+                )
+                for index, row in enumerate(summaries, 1):
+                    row["ref"] = index
             where = " en esta página" if scope == "page" else ""
             text = (f"Encontré {total} productos{where}; en pantalla se muestran {len(summaries)} "
                     "con precio y disponibilidad."
                     if total > len(summaries) else
                     f"Encontré {total} productos{where} y se muestran en pantalla con precio y disponibilidad.")
+            if price_center is not None:
+                text = (
+                    f"Interpreté {_soles(price_center)} como un rango aproximado "
+                    f"({_soles(args.precioMin)} a {_soles(args.precioMax)}). " + text
+                )
             siguiente = self._next_page(args, filters, sent_q, page.get("total"))
         if partial:
             text = text.replace("con precio y disponibilidad", "con los datos obtenidos")
@@ -340,8 +359,30 @@ class ManageCatalogUseCase(DiscoveryMixin):
             **({"complete": exhausted, "pages_scanned": pages_scanned} if discover_offers else {}),
         }
 
+    @staticmethod
+    def _price_window(args) -> tuple[Any, float | None]:
+        """«de 400» means around 400; an explicit exact price stays exact (#385).
+
+        The LLM sends ``precioMin == precioMax`` for a single price and sets
+        ``precioExacto`` only when the customer says "exactamente". For the
+        approximate case the search widens ±10% and the caller sorts by distance.
+        """
+        if (
+            args.precioExacto is True
+            or args.precioMin is None
+            or args.precioMax is None
+            or args.precioMin != args.precioMax
+        ):
+            return args, None
+        center = float(args.precioMin)
+        delta = round(center * 0.10, 2)
+        low = max(0.0, round(center - delta, 2))
+        high = round(center + delta, 2)
+        return args.model_copy(update={"precioMin": low, "precioMax": high}), center
+
     async def _nearby_alternatives(
         self, args, filters, categories, brands, *, conversation_id, memory, deadline_at,
+        price_center: float | None = None,
     ) -> dict[str, Any] | None:
         """One extra search with every narrowing input dropped (SPEC-06 "Alternativas cercanas").
 
@@ -362,12 +403,14 @@ class ManageCatalogUseCase(DiscoveryMixin):
             or args.color is not None
             or filters.q is not None
             or args.uso is not None
+            or price_center is not None
         )
         if not category_id or not narrowed:
             return None
         retry_args = args.model_copy(update={
             "q": None, "marca": None, "marcaId": None, "talla": None, "color": None,
             "uso": None, "pagina": 1,
+            **({"precioMin": None, "precioMax": None} if price_center is not None else {}),
         })
         retry_filters = NormalizedFilters(category_id=category_id)
         page = await self._search_page(retry_args, retry_filters)
@@ -383,7 +426,18 @@ class ManageCatalogUseCase(DiscoveryMixin):
             return None
         scope = "page" if args.soloOfertas else "catalog"
         total = len(summaries) if args.soloOfertas else page.get("total", len(summaries))
-        summaries = sort_summaries(summaries, args.orden)
+        if price_center is not None:
+            summaries = [row for row in summaries if row.get("price") is not None]
+            summaries.sort(
+                key=lambda row: (
+                    abs(float(row["price"]) - price_center),
+                    float(row["price"]),
+                )
+            )
+            summaries = summaries[:5]
+            total = len(summaries)
+        else:
+            summaries = sort_summaries(summaries, args.orden)
         for index, row in enumerate(summaries, 1):
             row["ref"] = index
         memory[MEMORY_CAROUSEL_KEY] = [s["product_id"] for s in summaries]
@@ -402,6 +456,11 @@ class ManageCatalogUseCase(DiscoveryMixin):
         }
         await self._save_memory(conversation_id, memory)
         text = "No encontré coincidencias exactas; te muestro opciones cercanas."
+        if price_center is not None:
+            text = (
+                f"No encontré opciones en el rango aproximado de {_soles(price_center)}; "
+                f"te muestro las más cercanas."
+            )
         if partial:
             text += " Resultado parcial: no pudimos obtener algunos productos o datos."
         return {
@@ -567,7 +626,8 @@ class ManageCatalogUseCase(DiscoveryMixin):
         REST page 1 with `soloOfertas` uses this path; page turns keep upstream
         pagination. At most 50 unique products, ten concurrent detail reads per
         page and the existing per-product commercial caps. Retain only validated
-        pages on failure.
+        pages on failure. Products reached by an active automatic promotion are
+        included even when Pricing has no `precio_oferta` (#405).
         """
         summaries = []
         seen = set()
@@ -579,6 +639,10 @@ class ManageCatalogUseCase(DiscoveryMixin):
         try:
             async with deadline:
                 loop = asyncio.get_running_loop()
+                try:
+                    promotions = await self.promotions()
+                except Exception:
+                    promotions = []
                 for number in range(1, OFFER_DISCOVERY_PAGES + 1):
                     started = loop.time()
                     page = await self._catalog.search_products(
@@ -596,6 +660,8 @@ class ManageCatalogUseCase(DiscoveryMixin):
                             unique.append(item)
                     rows = await self._summarize(unique, requested_size=args.talla, requested_color=args.color,
                                                  deadline_at=deadline.when())
+                    if promotions:
+                        await self._apply_promotions(rows, promotions, deadline_at=deadline.when())
                     incomplete = incomplete or rows.partial
                     summaries.extend(row for row in rows if row["offer_price"] is not None
                                      and (not (args.talla or args.color) or row["variants"]))
@@ -620,6 +686,61 @@ class ManageCatalogUseCase(DiscoveryMixin):
         # `incomplete` means data was not obtained; a bounded scan that simply
         # stopped at the carousel size is not a failure.
         return summaries[:args.tamanio], len(summaries), exhausted and not incomplete, pages_scanned, incomplete
+
+    async def _apply_promotions(self, rows, promotions, *, deadline_at=None):
+        """Fill effective offer price from G6 automatic promotions (#405).
+
+        Pricing only publishes explicit `precio_oferta`. The promotions engine
+        can discount a product through a campaign, so each product without a
+        Pricing offer is evaluated with a one-unit line. Failures are ignored:
+        the page keeps its Pricing offers and is marked partial by the caller.
+        """
+        by_id = {
+            str(promo.get("promotion_id")): promo
+            for promo in promotions
+            if isinstance(promo, dict) and promo.get("promotion_id")
+        }
+        candidates = []
+        for row in rows:
+            if row.get("offer_price") is not None or row.get("price") is None:
+                continue
+            variants = row.get("variants") or []
+            sku = row.get("single_sku") or (variants[0].get("sku") if variants else None)
+            if sku:
+                candidates.append((row, str(sku)))
+        if not candidates:
+            return
+        semaphore = asyncio.Semaphore(5)
+
+        async def evaluate(row, sku):
+            async with semaphore:
+                try:
+                    result = await self._catalog.evaluate_promotions(
+                        [{"sku": sku, "quantity": 1}], channel_id="CHATBOT"
+                    )
+                    discount = float(result.get("discount_amount") or 0)
+                    if discount <= 0:
+                        return
+                    regular = float(row.get("regular_price") or row["price"])
+                    effective = float(result.get("result_amount") or (regular - discount))
+                    if effective <= 0 or effective >= regular:
+                        return
+                    row["price"] = effective
+                    row["price_text"] = f"S/ {effective:.2f}"
+                    row["regular_price"] = f"{regular:.2f}"
+                    row["offer_price"] = f"{effective:.2f}"
+                    row["savings_pct"] = int(round((regular - effective) / regular * 100))
+                    promo = by_id.get(str(result.get("promotion_id") or ""))
+                    row["offer_valid_until"] = promo.get("valid_until") if promo else None
+                except Exception:
+                    return
+
+        budget = max(0.0, (deadline_at - asyncio.get_running_loop().time()) if deadline_at else 2.0)
+        try:
+            async with asyncio.timeout(budget):
+                await asyncio.gather(*(evaluate(row, sku) for row, sku in candidates))
+        except TimeoutError:
+            return
 
     async def detail(self, args, context) -> dict[str, Any]:
         conversation_id = await self._owned_conversation(context)
@@ -974,8 +1095,6 @@ class ManageCatalogUseCase(DiscoveryMixin):
                              key=lambda p: p["price"], default=price_projection({}))
         except ValueError as exc:
             raise self.map_module_error(exc) from exc
-        if any(sku not in prices for sku in pricing_skus):
-            projection = price_projection({})
         price = projection["price"]
         name = str(data.get("name", ""))
         description = data.get("description") or name
