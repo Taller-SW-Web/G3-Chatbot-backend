@@ -105,7 +105,11 @@ class ManageCartUseCase:
                   producto_ref=None, product_id=None, name=None, size=None, color=None,
                   quantity: int = 1, tool: str = "agregar_al_carrito", deliver_cross_sell: bool = True) -> dict:
         if not 1 <= quantity <= MAX_PER_LINE:
-            raise CartError("LIMITE_CANTIDAD", f"quantity {quantity} out of 1..10")
+            raise CartError(
+                "LIMITE_CANTIDAD",
+                f"El máximo por producto es {MAX_PER_LINE} unidades.",
+                {"cantidad_solicitada": quantity, "cantidad_maxima": MAX_PER_LINE},
+            )
         added: list[dict] = []
         result = await self._mutate(
             caller, conversation_id, tool,
@@ -906,7 +910,8 @@ class ManageCartUseCase:
         verdict = next((row for row in verdicts if row.get("sku") == sku), None)
         quantity = self._stock.check_quantity((verdict or {}).get("result"))
         if not quantity.ok:
-            raise CartError(quantity.code, f"sku {sku} lacks stock for {total}")
+            raise CartError(quantity.code, _insufficient_stock_text(total),
+                            {"cantidad_solicitada": total})
         return quantity.message or projection.message
 
     async def _sell_checks(
@@ -1169,3 +1174,16 @@ def _cart_count_text(lines: int, total) -> str:
     """"Tu carrito: 1 producto · S/ 249.90" (SPEC-11), singular for one line."""
     noun = "producto" if lines == 1 else "productos"
     return f"Tu carrito: {lines} {noun} · S/ {float(total):.2f}"
+
+
+def _insufficient_stock_text(total: int) -> str:
+    """Customer-facing stock rejection (#391).
+
+    Productos only answers SUFICIENTE/INSUFICIENTE for the requested quantity,
+    never the units left (SPEC-10, A16/A17), so the text cannot promise a
+    number: it says so and offers trying with fewer units.
+    """
+    if total <= 1:
+        return "No hay stock suficiente para agregar este producto ahora."
+    return (f"No hay stock suficiente para {total} unidades. No podemos ver cuántas "
+            "quedan; prueba con menos unidades.")
