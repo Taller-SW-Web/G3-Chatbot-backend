@@ -241,18 +241,35 @@ class ManageCheckoutUseCase:
         contacto = input_data.contacto if isinstance(input_data.contacto, dict) else {}
         raw_email = profile.get("correo") or profile.get("email")
         email = str(raw_email).strip() if raw_email else ""
+        # G2 requires `destinatario.telefono` for delivery. The profile phone is
+        # normalized onto the contact even when the e-mail is the primary contact;
+        # otherwise the order is accepted by Ventas and rejected later by Despacho.
+        raw_phone = profile.get("celular") or profile.get("telefono")
+        phone = (
+            str(raw_phone).strip()
+            if raw_phone
+            else str(contacto.get("telefono") or "").strip()
+        )
         if email:
             contacto["email"] = email
-            input_data.contacto = contacto
-            return
-
-        # The snapshot only carries the profile e-mail: drop any client-supplied
-        # address when there is no verified profile address to normalize.
-        contacto.pop("email", None)
+        else:
+            # The snapshot only carries the verified profile e-mail; never trust
+            # a client-supplied address when G7 did not provide one.
+            contacto.pop("email", None)
+        if phone:
+            contacto["telefono"] = phone
         input_data.contacto = contacto
 
-        raw_phone = profile.get("celular") or profile.get("telefono")
-        phone = str(raw_phone).strip() if raw_phone else ""
+        if email:
+            if phone:
+                return
+            raise CheckoutError(
+                "CONTACTO_NO_VERIFICADO",
+                "Para entregar a domicilio necesitamos un teléfono de contacto. Agrégalo en Mi cuenta.",
+                {"motivo": "SIN_TELEFONO_ENTREGA"},
+            )
+
+        # No profile e-mail: a locally verified phone is the fallback contact.
         if phone:
             verified = await _safe_call(
                 self.phone_verifications, "existe", input_data.customer_id, phone
