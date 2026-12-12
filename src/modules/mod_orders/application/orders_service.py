@@ -64,6 +64,39 @@ def _ensure_owner(
         raise NotificationError("RECURSO_NO_ENCONTRADO", "No encontré ese pedido en tu cuenta.")
 
 
+def _merge_variant_fields(items: list[Any], summary: Any) -> list[Any]:
+    """Fill talla/color/variante from the checkout snapshot when G5 omits them (#365).
+
+    G5's `PedidoDetalle.items` only publishes productoId, sku, descripcion,
+    cantidad and precioUnitario. The local snapshot keeps the cart's variant
+    label, so the order detail can still distinguish two lines of the same
+    product. G5 values always win when present.
+    """
+    lines = summary.get("lineas") if isinstance(summary, dict) else None
+    by_sku = {
+        str(line.get("sku")): line
+        for line in (lines or [])
+        if isinstance(line, dict) and line.get("sku")
+    }
+    merged: list[Any] = []
+    for item in items:
+        if not isinstance(item, dict):
+            merged.append(item)
+            continue
+        line = by_sku.get(str(item.get("sku") or ""))
+        defaults = (
+            {
+                key: line[key]
+                for key in ("talla", "color", "variante")
+                if line.get(key) not in (None, "")
+            }
+            if line
+            else {}
+        )
+        merged.append({**defaults, **item})
+    return merged
+
+
 class OrdersService:
     """`OrdersServicePort` for the orders router: confirmation resend (SPEC-16) and
     customer orders listing / detail (SPEC-17) delegated to Ventas."""
@@ -74,11 +107,13 @@ class OrdersService:
         sales_client: SalesOrderPort | None = None,
         dispatch=None,
         order_refs=None,
+        checkout_snapshot=None,
     ):
         self._notifications = notifications
         self._sales = sales_client
         self._dispatch = dispatch
         self._order_refs = order_refs
+        self._checkout_snapshot = checkout_snapshot
 
     async def resend_confirmation(self, customer_id, order_id, *, holder_token, idempotency_key):
         return await self._notifications.resend_confirmation(
@@ -124,6 +159,11 @@ class OrdersService:
             )
             # SPEC-17 RNF: the BFF compares ownership before projecting the detail.
             _ensure_owner(raw, customer_id, ref)
+            snapshot = (
+                await self._checkout_snapshot.cargar(order_id)
+                if self._checkout_snapshot is not None
+                else None
+            )
             # G5 `PedidoDetalle` keeps money inside `pago` and history in
             # `historialEstados`; the channel contract exposes them at the root.
             payment_raw = raw.get("pago")
@@ -134,6 +174,13 @@ class OrdersService:
             reason = cancellation_reason(history)
             # `historialEstados` is replaced by the sanitized `historial` below (no raw G5 text).
             public_raw = {k: v for k, v in raw.items() if k != "historialEstados"}
+            if snapshot is not None:
+                public_raw = {
+                    **public_raw,
+                    "items": _merge_variant_fields(
+                        list(public_raw.get("items") or []), snapshot.summary
+                    ),
+                }
             detail = {
                 **_with_status_label({**public_raw, "total": total, "moneda": moneda}),
                 # Despacho publishes milestones once the order leaves preparation;

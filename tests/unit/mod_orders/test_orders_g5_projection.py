@@ -68,6 +68,32 @@ def test_g5_detail_hides_tracking_before_dispatch():
     assert anyio.run(run)["seguimientoDisponible"] is False
 
 
+def test_g5_detail_merges_the_variant_label_from_the_checkout_snapshot():
+    from types import SimpleNamespace
+
+    class Snapshot:
+        async def cargar(self, order_id):
+            return SimpleNamespace(
+                summary={"lineas": [{"sku": "SKU-1", "variante": "42 / Negro"}]}
+            )
+
+    service = OrdersService(
+        notifications=None,
+        sales_client=G5ShapeSales(),  # type: ignore[arg-type]
+        checkout_snapshot=Snapshot(),
+    )
+
+    async def run():
+        return await service.get_order_detail(
+            "11111111-1111-1111-1111-111111111111",
+            "PED-2026-00001",
+            holder_token="token",
+        )
+
+    result = anyio.run(run)
+    assert result["items"][0]["variante"] == "42 / Negro"
+
+
 def test_g5_detail_exposes_the_local_csat_flag():
     from types import SimpleNamespace
 

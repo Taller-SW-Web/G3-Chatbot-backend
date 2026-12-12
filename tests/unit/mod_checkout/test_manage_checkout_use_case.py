@@ -1359,8 +1359,11 @@ async def test_create_checkout_maps_snapshot_validation_error_to_409_with_server
 # --- Retry with a new idempotency key while a checkout is alive ---
 
 
-def _item(sku, quantity, price):
-    return SimpleNamespace(sku=sku, name=sku, quantity=quantity, unit_price_ref=price, image_url=None)
+def _item(sku, quantity, price, variante=None):
+    return SimpleNamespace(
+        sku=sku, name=sku, quantity=quantity, unit_price_ref=price,
+        image_url=None, variant_description=variante,
+    )
 
 
 async def _first_checkout(use_case, mock_checkouts, key="key-1"):
@@ -1474,6 +1477,22 @@ async def test_subtotal_sums_prices_with_decimal_precision(use_case):
     _, checkout = await _create(use_case, "decimal-key")
     assert checkout.summary["subtotal"] == 409.8
     assert checkout.summary["lineas"][0]["precio"] == 329.9
+
+
+@pytest.mark.asyncio
+async def test_checkout_snapshot_keeps_the_cart_variant_label(use_case):
+    use_case.cart_items.listar_por_cart.return_value = [
+        _item("SKU-1", 1, 100.0, variante="42 / Negro")
+    ]
+    cart = await use_case.carts.obtener_por_id(uuid.uuid4())
+    cart.totals_snapshot = {
+        "subtotal": "100.00",
+        "descuentos": [],
+        "total": "100.00",
+        "promociones_ok": True,
+    }
+    _, checkout = await _create(use_case, "variant-key")
+    assert checkout.summary["lineas"][0]["variante"] == "42 / Negro"
 
 
 @pytest.mark.asyncio
