@@ -924,3 +924,95 @@ async def test_model_receives_the_product_description_as_tool_data(eval_case: Ev
             and "DETALLE_PRODUCTO" not in tool_payloads[0],
             detail=payload["data"].get("producto"),
         )
+
+
+@pytest.mark.asyncio
+async def test_model_receives_the_recommend_search_outfit_routing_rules(eval_case: EvalCase):
+    """recomendacion · Enrutamiento: el prompt que recibe el modelo trae las reglas de recomendar, buscar y outfit."""
+    llm = FakeLLMProvider([[TextDelta("Claro."), Completed("stop")]])
+    world = ShoppingWorld(llm, timeout_seconds=5.0)
+
+    await run_reference_turn(eval_case, world, "recomiéndame zapatillas para correr")
+
+    system_text = " ".join(
+        part.text
+        for messages, _ in world.llm.calls
+        for message in messages
+        if message.role is LLMRole.SYSTEM
+        for part in message.content
+        if isinstance(part, TextPart)
+    )
+    for rule in (
+        "`actividad` y `tipoProducto`",
+        "usa buscar_productos, que muestra hasta 10 productos",
+        "nunca respondas un outfit con buscar_productos",
+        "la tienda solo vende ropa deportiva y calzado deportivo",
+    ):
+        eval_case.check(f"el prompt incluye: {rule}", rule in system_text, detail=system_text[:200])
+
+
+@pytest.mark.asyncio
+async def test_recommend_with_named_type_sends_tipo_producto(eval_case: EvalCase):
+    """recomendacion · 'recomienda zapatillas para el gym' usa recomendar_productos con tipoProducto, no buscar."""
+    world = _real_world()
+
+    await run_reference_turn(eval_case, world, "recomienda zapatillas para el gym")
+
+    calls = _successful(world, "recomendar_productos")
+    eval_case.check("llamó a recomendar_productos", bool(calls), detail=world.tools.names)
+    eval_case.check("no usó buscar_productos", not world.tools.named("buscar_productos"), detail=world.tools.names)
+    if calls:
+        eval_case.check(
+            "envió el tipo de producto nombrado",
+            any("zapatilla" in str(call.arguments.get("tipoProducto") or "").casefold() for call in calls),
+            detail=[call.arguments for call in calls],
+        )
+
+
+@pytest.mark.asyncio
+async def test_search_wording_uses_buscar_productos(eval_case: EvalCase):
+    """busqueda-filtrado · 'busco zapatillas para correr' usa buscar_productos, no recomendar."""
+    world = _real_world()
+
+    await run_reference_turn(eval_case, world, "busco zapatillas para correr")
+
+    eval_case.check("llamó a buscar_productos", bool(_successful(world, "buscar_productos")), detail=world.tools.names)
+    eval_case.check(
+        "no usó recomendar_productos", not world.tools.named("recomendar_productos"), detail=world.tools.names
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["recomienda un outfit", "busco un outfit para correr"])
+async def test_outfit_request_always_uses_recomendar_productos(eval_case: EvalCase, message: str):
+    """recomendacion · Cualquier outfit va por recomendar_productos con uso='outfit', nunca por buscar."""
+    world = _real_world()
+
+    await run_reference_turn(eval_case, world, message)
+
+    calls = world.tools.named("recomendar_productos")
+    eval_case.check("llamó a recomendar_productos", bool(calls), detail=world.tools.names)
+    eval_case.check("no usó buscar_productos", not world.tools.named("buscar_productos"), detail=world.tools.names)
+    if calls:
+        eval_case.check(
+            "envió uso=outfit",
+            any(str(call.arguments.get("uso") or "").casefold() == "outfit" for call in calls),
+            detail=[call.arguments for call in calls],
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["busco ropa para salir", "necesito un terno para una fiesta"])
+async def test_non_sports_clothing_uses_no_product_tools(eval_case: EvalCase, message: str):
+    """motor-conversacion · Ropa no deportiva: respuesta amable sin herramientas de productos."""
+    world = _real_world()
+
+    events = await run_reference_turn(eval_case, world, message)
+    text = final_text(events).casefold()
+
+    eval_case.check(
+        "no usó herramientas de productos",
+        not (world.tools.named("buscar_productos") or world.tools.named("recomendar_productos")),
+        detail=world.tools.names,
+    )
+    eval_case.check("mencionó el rubro deportivo", "deportiv" in text, detail=text)
