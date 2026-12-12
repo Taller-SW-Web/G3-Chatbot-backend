@@ -75,8 +75,14 @@ async def test_aplica_un_cupon_valido_y_recalcula_el_total():
     datos = resultado["bloques"][0]["datos"]
     descuento = resultado["cupon"]["descuento"]
     assert descuento > 0
-    assert datos["descuentos"] == [{"nombre": f"Cupón {CUPON}", "monto": descuento}]
-    assert datos["total"] == pytest.approx(datos["subtotal"] - descuento, abs=0.01)
+    # El desglose separa la oferta de precio del ahorro propio del cupón.
+    assert [(d["nombre"], d["tipo"]) for d in datos["descuentos"]] == [
+        ("Ofertas", "PROMOCION"), (f"Cupón {CUPON}", "CUPON"),
+    ]
+    assert datos["descuentos"][1]["monto"] == descuento
+    assert datos["total"] == pytest.approx(
+        datos["subtotal"] - sum(d["monto"] for d in datos["descuentos"]), abs=0.01
+    )
     assert carts.rows[cart.id].coupon_code == CUPON
 
 
@@ -204,7 +210,7 @@ async def test_quitar_el_cupon_recalcula_sin_descuento():
     assert resultado["cupon"] is None
     datos = resultado["bloques"][0]["datos"]
     # Only the price offer remains (regular - offer); the coupon discount is gone.
-    assert [d["nombre"] for d in datos["descuentos"]] == ["Descuento"]
+    assert [d["nombre"] for d in datos["descuentos"]] == ["Ofertas"]
     assert datos["total"] == pytest.approx(datos["subtotal"] - datos["descuentos"][0]["monto"], abs=0.01)
     assert carts.rows[cart.id].coupon_code is None
 
@@ -301,11 +307,12 @@ def test_router_aplica_y_quita_el_cupon():
     assert aplicado.status_code == 200, aplicado.text
     cuerpo = aplicado.json()
     assert cuerpo["cupon"]["codigo"] == CUPON
-    assert cuerpo["carrito"]["descuentos"][0]["nombre"] == f"Cupón {CUPON}"
+    assert cuerpo["carrito"]["descuentos"][-1]["nombre"] == f"Cupón {CUPON}"
+    assert cuerpo["carrito"]["descuentos"][-1]["tipo"] == "CUPON"
 
     quitado = client.delete("/api/v1/carrito/cupon")
     assert quitado.status_code == 200, quitado.text
-    assert [d["nombre"] for d in quitado.json()["carrito"]["descuentos"]] == ["Descuento"]
+    assert [d["nombre"] for d in quitado.json()["carrito"]["descuentos"]] == ["Ofertas"]
 
 
 def test_router_traduce_el_cupon_invalido_y_el_reemplazo():

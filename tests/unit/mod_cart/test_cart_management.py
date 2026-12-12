@@ -32,7 +32,7 @@ def test_unknown_promotion_name_falls_back():
     totals = TotalsCalculator().calculate(
         LINES, evaluation={"discount_amount": 10, "promotion_id": "missing"}
     )
-    assert totals.discounts[0]["name"] == "Descuento"
+    assert totals.discounts[0]["name"] == "Ofertas"
 
 
 def test_missing_evaluation_warns_and_keeps_subtotal():
