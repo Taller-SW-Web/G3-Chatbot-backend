@@ -53,22 +53,54 @@ async def test_duplicate_products_are_quoted_and_emitted_once():
 
 @pytest.mark.asyncio
 async def test_page_limit_is_explicit_even_when_empty():
-    uc, ctx = paged(offers=[55], total=60)
+    uc, ctx = paged(offers=[95], total=100)
     result = await uc.offers(PromotionArguments(), ctx)
     assert cards(result) == [] and result["total"] == 0
     assert result["total_scope"] == "scanned_pages" and result["complete"] is False
-    assert result["pages_scanned"] == 5
+    assert result["pages_scanned"] == module.OFFER_DISCOVERY_PAGES == 8
     assert "parcial" in result["texto"] and "puede haber más ofertas" in result["texto"]
-    assert uc._catalog.search_products.await_count == 5
+    assert uc._catalog.search_products.await_count == 8
 
 
 @pytest.mark.asyncio
-async def test_enough_offers_stop_scan_without_claiming_catalog_total():
+async def test_offers_spread_over_the_live_catalog_are_all_found():
+    """Home bug 2026-12-12: 52 products and offers on pages 1, 2, 4 and 5; only page 1's showed."""
+    uc, ctx = paged(offers=[3, 14, 31, 42, 45, 47, 51], total=52)
+    result = await uc.search(SearchArguments(soloOfertas=True), ctx)
+    assert [row["product_id"] for row in cards(result)] == ["3", "14", "31", "42", "45", "47", "51"]
+    assert result["total"] == 7 and result["total_scope"] == "catalog" and result["complete"] is True
+    assert result["pages_scanned"] == 6
+
+
+@pytest.mark.asyncio
+async def test_later_pages_are_scanned_concurrently(monkeypatch):
+    """Pages after the first overlap, so a slow G6 page does not serialize the scan."""
+    uc, ctx = paged(offers=[25], total=40)
+    original = uc._catalog.search_products.side_effect
+    running = peak = 0
+
+    async def slow(**kw):
+        nonlocal running, peak
+        if kw["page"] > 1:
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.05)
+            running -= 1
+        return await original(**kw)
+
+    uc._catalog.search_products.side_effect = slow
+    result = await uc.search(SearchArguments(soloOfertas=True), ctx)
+    assert peak == 3 and [row["product_id"] for row in cards(result)] == ["25"]
+    assert result["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_many_offers_cap_the_carousel_but_count_the_catalog():
     uc, ctx = paged(offers=range(30))
     result = await uc.offers(PromotionArguments(), ctx)
-    assert len(cards(result)) == 10 and result["pages_scanned"] == 1
-    assert not result["complete"] and result["total_scope"] == "scanned_pages"
-    assert "páginas consultadas" in result["texto"]
+    assert len(cards(result)) == 10 and result["pages_scanned"] == 3
+    assert result["complete"] and result["total_scope"] == "catalog" and result["total"] == 30
+    assert "Encontré 30" in result["texto"] and "Te muestro 10" in result["texto"]
 
 
 @pytest.mark.asyncio
@@ -118,8 +150,9 @@ async def test_deadline_preserves_only_completed_pages(monkeypatch):
     uc._catalog.search_products.side_effect = slow
     monkeypatch.setattr(module, "OFFER_DISCOVERY_SECONDS", 0.1)
     result = await uc.offers(PromotionArguments(), ctx)
+    # Page 3 finished in time and is kept; only the slow page 2 is lost.
     assert [row["product_id"] for row in cards(result)] == ["0"]
-    assert not result["complete"] and result["pages_scanned"] == 1
+    assert not result["complete"] and result["pages_scanned"] == 2
     assert "parcial" in result["texto"]
 
 
@@ -152,9 +185,9 @@ async def test_rest_solo_ofertas_page_one_honors_carousel_size_cap():
     uc, ctx = paged(offers=range(30))
     result = await uc.search(SearchArguments(soloOfertas=True, tamanio=5), ctx)
     assert len(cards(result)) == 5
-    assert result["total"] == 10 and result["total_scope"] == "scanned_pages"
-    assert result["partial"] is False and result["pages_scanned"] == 1
-    assert uc._catalog.search_products.await_count == 1
+    assert result["total"] == 30 and result["total_scope"] == "catalog"
+    assert result["partial"] is False and result["pages_scanned"] == 3
+    assert uc._catalog.search_products.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -182,7 +215,8 @@ async def test_rest_solo_ofertas_page_one_keeps_validated_pages_on_failure():
     result = await uc.search(SearchArguments(soloOfertas=True), ctx)
     assert [row["product_id"] for row in cards(result)] == ["0"]
     assert result["partial"] is True and result["complete"] is False
-    assert result["total_scope"] == "scanned_pages" and result["pages_scanned"] == 1
+    # Page 3 is still validated even though page 2 failed.
+    assert result["total_scope"] == "scanned_pages" and result["pages_scanned"] == 2
     assert "puede haber más ofertas" in result["texto"]
 
 
