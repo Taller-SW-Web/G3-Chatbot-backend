@@ -232,20 +232,25 @@ class SecurityClient(SecurityBaseClient):
         return normalize_password_policy(body) if isinstance(body, dict) else body
 
     async def verify_email(self, token: str, *, correlation_id: str | None = None) -> dict[str, Any]:
+        # APIM does not expose this operation yet (#374): a 404 from the primary
+        # is retried once on the direct G7 fallback, which shares the same users.
         response = await self._request(
             "POST",
             "/auth/verificar-correo",
             json={"token": token},
             correlation_id=correlation_id,
+            fallback_on_status=404,
         )
         return await self._parse_response(response)
 
     async def resend_verification(self, email: str, *, correlation_id: str | None = None) -> dict[str, Any]:
+        # Same APIM gap as verify_email (#374).
         response = await self._request(
             "POST",
             "/auth/verificar-correo/reenviar",
             json={"correo": email},
             correlation_id=correlation_id,
+            fallback_on_status=404,
         )
         return await self._parse_response(response)
 
