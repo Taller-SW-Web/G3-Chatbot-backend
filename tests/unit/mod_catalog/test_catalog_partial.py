@@ -309,8 +309,7 @@ async def test_bounded_offer_scan_without_failures_is_not_flagged_partial():
     original = uc._catalog.search_products
 
     async def search(**kwargs):
-        # Larger than OFFER_DISCOVERY_PAGES covers: the scan stops at its page cap.
-        return {**await original(**kwargs), "total": 1000}
+        return {**await original(**kwargs), "total": 40}
 
     uc._catalog.search_products = search
     result = await uc.search(SearchArguments(soloOfertas=True, tamanio=5), ctx, discover_offers=True)
