@@ -41,6 +41,7 @@ class RecommendationArguments(ToolArguments):
     uso: Text | None = None
     nivel: Text | None = None
     destinatario: Text | None = None
+    genero: Text | None = None
     talla: Text | None = None
     edad: Annotated[int, Field(strict=True, ge=0, le=120)] | None = None
     superficie: Text | None = None
