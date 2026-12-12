@@ -30,6 +30,7 @@ concurrency:
 env:
   BACKEND_URL: https://g3-chatbot-backend.up.railway.app
   GATEWAY_URL: https://g3-chatbot-gateway-production.up.railway.app
+  FRONTEND_URL: https://g3-chatbot-frontend.vercel.app
 
 jobs:
   warm:
@@ -54,6 +55,7 @@ jobs:
             --checks catalog \
             --backend-url "$BACKEND_URL" \
             --gateway-url "$GATEWAY_URL" \
+            --frontend-url "$FRONTEND_URL" \
             --report "$RUNNER_TEMP/warmup.json"
 
       - name: Alert when the catalog does not answer (#297)

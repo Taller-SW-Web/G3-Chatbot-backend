@@ -56,7 +56,7 @@ GATEWAY_API_KEY_ENV = "GATEWAY_API_KEY"
 GATEWAY_API_KEY_HEADER = "apikey"
 CATALOG_PATH = "/api/v1/catalogo/productos?pagina=1&tamanio=1"
 GATEWAY_PROBE_PATH = "/api/v1/sesion/perfil"
-CHECK_NAMES = ("deployment", "liveness", "openapi", "readiness", "catalog", "gateway_guard", "frontend")
+CHECK_NAMES = ("deployment", "liveness", "openapi", "readiness", "catalog", "gateway_guard", "gateway_key_auth", "frontend")
 
 
 @dataclass(frozen=True)
@@ -219,14 +219,33 @@ def _check_readiness(backend: str, gateway: str, correlation_id: str) -> Check:
     return Check("readiness", OK, "GET /health/ready -> 200 database=up")
 
 
-def _check_catalog(backend: str, gateway: str, correlation_id: str) -> Check:
+def _check_catalog(backend: str, gateway: str, frontend: str, correlation_id: str) -> Check:
     response = _public_read(backend, gateway, CATALOG_PATH, correlation_id)
+    if response.status in (401, 403) and frontend:
+        # Sin GATEWAY_API_KEY el proxy del frontend ya tiene la key y mantiene
+        # G6 caliente sin debilitar el check de key-auth (#355).
+        response = fetch(f"{frontend}{CATALOG_PATH}", correlation_id)
     body = response.json()
     items = body.get("items") if isinstance(body, dict) else None
     if response.status != 200 or not isinstance(items, list):
         # G6 es una dependencia externa: alerta, nunca bloquea el despliegue (#298).
         return Check("catalog", FAILED, _detail(response), blocking=False)
     return Check("catalog", OK, f"{len(items)} producto(s) en la primera página", blocking=False)
+
+
+def _check_gateway_key_auth(gateway: str, correlation_id: str) -> Check:
+    """Key-auth presente sin necesitar la clave: sin ``apikey`` debe ser 401 (#364)."""
+    if not gateway:
+        return Check("gateway_key_auth", FAILED, "gateway no configurado", blocking=False)
+    response = fetch(f"{gateway}{CATALOG_PATH}", correlation_id)
+    if response.status == 401:
+        return Check("gateway_key_auth", OK, "sin apikey -> 401 (key-auth activo)", blocking=False)
+    return Check(
+        "gateway_key_auth",
+        FAILED,
+        f"sin apikey debería ser 401; {_detail(response)}",
+        blocking=False,
+    )
 
 
 def _check_gateway_guard(backend: str, correlation_id: str) -> Check:
@@ -292,8 +311,9 @@ def run_checks(
             "liveness": lambda: _check_liveness(backend, correlation_id),
             "openapi": lambda: _check_openapi(backend, gateway, correlation_id),
             "readiness": lambda: _check_readiness(backend, gateway, correlation_id),
-            "catalog": lambda: _check_catalog(backend, gateway, correlation_id),
+            "catalog": lambda: _check_catalog(backend, gateway, frontend, correlation_id),
             "gateway_guard": lambda: _check_gateway_guard(backend, correlation_id),
+            "gateway_key_auth": lambda: _check_gateway_key_auth(gateway, correlation_id),
             "frontend": lambda: _check_frontend(frontend, correlation_id),
         }
         for name, probe in probes.items():
