@@ -39,6 +39,7 @@ class PromotionArguments(ToolArguments):
 class RecommendationArguments(ToolArguments):
     actividad: Text
     uso: Text | None = None
+    tipoProducto: Text | None = None
     nivel: Text | None = None
     destinatario: Text | None = None
     genero: Text | None = None
@@ -282,7 +283,7 @@ async def solicitar_registro(
 
 _TOOLS = (
     ("consultar_promociones", "Consultar promociones y productos en oferta sin revelar cupones.", PromotionArguments),
-    ("recomendar_productos", "Seleccionar productos por actividad y necesidad; razones verificadas por servidor.", RecommendationArguments),
+    ("recomendar_productos", "Seleccionar productos por actividad y necesidad; razones verificadas por servidor. tipoProducto: tipo de producto que pidió el cliente, p. ej. zapatillas.", RecommendationArguments),
     ("silenciar_complementos", "No sugerir más complementos durante esta conversación.", EmptyArguments),
     ("buscar_productos", (
         "Buscar productos activos. `q` lleva SOLO palabras clave del producto (tipo, uso, modelo; "

@@ -209,7 +209,8 @@ async def test_recommendation_category_failure_retains_remaining_candidates():
         return await original(**kwargs)
 
     uc._catalog.search_products = search
-    result = await uc.recommend(RecommendationArguments(actividad="running"), ctx)
+    result = await uc.recommend(
+        RecommendationArguments(actividad="running", uso="outfit", genero="Hombre"), ctx)
     assert result["partial"] and rows(result)
 
 

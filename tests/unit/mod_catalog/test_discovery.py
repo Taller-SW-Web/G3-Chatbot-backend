@@ -373,9 +373,78 @@ async def test_running_recommendation_includes_a_garment_besides_footwear():
     ctx = ExecutionContext(conversacion_id=str(cid), chat_sid="owner")
     uc = ManageCatalogUseCase(catalog, FakeInventoryPort(None, default="DISPONIBLE"), conversation_context, FakeUow())
 
-    result = await uc.recommend(RecommendationArguments(actividad="running"), ctx)
+    result = await uc.recommend(
+        RecommendationArguments(actividad="running", uso="outfit", genero="Hombre"), ctx)
 
     ids = [row["product_id"] for row in result["bloques"][0]["datos"]["productos"]]
     assert len(ids) == 5
     assert "p0" in ids
     assert sum(product_id.startswith("z") for product_id in ids) == 4
+
+
+def _typed_catalog():
+    """Shoes, shirts and bags; the spy records which categories were searched."""
+    def row(pid, cat, sku, brand):
+        return {"product_id": pid, "name": f"Running {pid}" if cat == "cat-zapatillas" else f"Camiseta {pid}", "categoria_id": cat, "marca_id": brand,
+                "marca": {"name": f"Marca {brand}"}, "sku_base": sku, "precio_regular": 100}
+    rows = ([row(f"z{i}", "cat-zapatillas", f"SKUZ{i}", "a" if i % 2 else "b") for i in range(6)]
+            + [row(f"p{i}", "cat-polos", f"SKUP{i}", "a") for i in range(3)])
+    prices = {r["sku_base"]: {**PRICE, "sku": r["sku_base"], "precio_regular": 100, "precio_oferta": None}
+              for r in rows}
+    catalog = FakeCatalogPort(products=rows, details={}, prices=prices)
+    searched = []
+    original = catalog.search_products
+
+    async def spy(**kwargs):
+        searched.append(kwargs.get("category_id"))
+        return await original(**kwargs)
+    catalog.search_products = spy
+    conversation_context = FakeConversationContext()
+    cid = uuid.uuid4()
+    conversation_context.add_conversation(cid, anonymous_sid="owner")
+    ctx = ExecutionContext(conversacion_id=str(cid), chat_sid="owner")
+    uc = ManageCatalogUseCase(catalog, FakeInventoryPort(None, default="DISPONIBLE"), conversation_context, FakeUow())
+    return uc, ctx, searched
+
+
+@pytest.mark.asyncio
+async def test_gym_with_product_type_searches_only_that_category():
+    uc, ctx, searched = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad="gym", tipoProducto="zapatillas"), ctx)
+    ids = [row["product_id"] for row in result["bloques"][0]["datos"]["productos"]]
+    assert searched == ["cat-zapatillas"]
+    assert len(ids) == 5 and all(i.startswith("z") for i in ids)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tipo", [None, "algo inexistente"])
+async def test_activity_without_resolvable_type_searches_only_main_category(tipo):
+    uc, ctx, searched = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad="correr", tipoProducto=tipo), ctx)
+    ids = [row["product_id"] for row in result["bloques"][0]["datos"]["productos"]]
+    assert searched == ["cat-zapatillas"]
+    assert ids and all(i.startswith("z") for i in ids)
+
+
+@pytest.mark.asyncio
+async def test_outfit_keeps_activity_categories():
+    uc, ctx, searched = _typed_catalog()
+    await uc.recommend(RecommendationArguments(actividad="gym", uso="outfit", genero="Mujer"), ctx)
+    assert sorted(searched) == ["cat-polos", "cat-zapatillas"]
+
+
+@pytest.mark.asyncio
+async def test_non_sports_activity_without_results_answers_friendly_with_quick_actions():
+    uc, ctx, _ = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad="salir de fiesta"), ctx)
+    assert "Somos una tienda deportiva" in result["texto"] and "salir de fiesta" in result["texto"]
+    assert [b["tipo"] for b in result["bloques"]] == ["ACCIONES_RAPIDAS"]
+    assert [a["etiqueta"] for a in result["bloques"][0]["datos"]["acciones"]] == [
+        "Ver ropa deportiva", "Ver zapatillas casuales"]
+
+
+@pytest.mark.asyncio
+async def test_complementos_without_cross_sell_context_is_not_out_of_sports():
+    uc, ctx, _ = _typed_catalog()
+    result = await uc.recommend(RecommendationArguments(actividad="complementos"), ctx)
+    assert "Somos una tienda deportiva" not in result["texto"]
