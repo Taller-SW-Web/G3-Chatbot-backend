@@ -44,6 +44,19 @@ el import pasa por esta superficie pública y el checker de fronteras lo verific
   `src/shared/application/ports`, implementado por `mod-chat` y resuelto por la
   capacidad `conversation_context` (el DAG no permite importar chat).
 
+## Cupones (SPEC-13)
+
+`POST /promociones/evaluar` de Productos no devuelve `coupon_applied`. Al aplicar
+un cupón se evalúa el carrito con y sin cupón en paralelo:
+
+- `reason` presente: rechazo de Productos; viaja como `motivo` del `422 CUPON_INVALIDO`.
+- `reason: null` y más descuento que sin cupón: el cupón se aplicó.
+- `reason: null` y el mismo descuento: el cupón perdió contra una promoción
+  automática no combinable; `motivo: NO_COMBINABLE`.
+
+El `detail` es un texto para el cliente ("Tu compra no alcanza el monto mínimo de
+este cupón."), nunca el código crudo. `coupon_applied: false` se sigue aceptando.
+
 ## Totales y promociones (SPEC-11 Req. 3)
 
 `_cart_view` es la única fuente de los totales que ve el cliente. Cada vez que
