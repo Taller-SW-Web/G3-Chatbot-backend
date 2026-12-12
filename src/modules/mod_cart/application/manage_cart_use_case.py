@@ -219,20 +219,20 @@ class ManageCartUseCase:
         rows = await self._items.listar_por_cart(cart.id)
         if not rows:
             raise CartError("VALIDACION", "Agrega productos antes de aplicar un cupón.")
+        lines = [{"sku": row.sku, "quantity": row.quantity} for row in rows]
         try:
-            evaluacion = await self._catalog.evaluate_promotions(
-                [{"sku": row.sku, "quantity": row.quantity} for row in rows],
-                coupon_code=codigo,
-                customer_ref=customer_id,
+            evaluacion, sin_cupon = await asyncio.gather(
+                self._catalog.evaluate_promotions(
+                    lines, coupon_code=codigo, customer_ref=customer_id
+                ),
+                self._catalog.evaluate_promotions(lines, customer_ref=customer_id),
             )
         except Exception as exc:
             raise self._map_module_error(exc) from exc
-        if not evaluacion.get("coupon_applied", False):
+        motivo = _coupon_rejection(evaluacion, sin_cupon)
+        if motivo is not None:
             await self._coupon_attempts.record_failure(customer_id)
-            motivo = str(
-                evaluacion.get("reason") or evaluacion.get("motivo") or "INEXISTENTE"
-            )
-            raise CartError("CUPON_INVALIDO", "El cupón no es válido.", {"motivo": motivo})
+            raise CartError("CUPON_INVALIDO", _coupon_rejection_text(motivo), {"motivo": motivo})
         await self._coupon_attempts.clear(customer_id)
         await self._carts.set_coupon(cart.id, codigo)
         live = CartLiveReads()
@@ -572,7 +572,7 @@ class ManageCartUseCase:
             codigo_efectivo
             and promotions_ok
             and evaluation is not None
-            and evaluation.get("coupon_applied") is False
+            and _coupon_explicitly_rejected(evaluation)
         ):
             rejection_reason = str(evaluation.get("reason") or "").upper()
             await self._carts.set_coupon(cart.id, None)
@@ -1296,6 +1296,58 @@ class ManageCartUseCase:
         if isinstance(exc, ModuleUnavailableError):
             return CartError("SERVICIO_NO_DISPONIBLE", exc.module)
         return CartError("SERVICIO_NO_DISPONIBLE", GENERIC_UNAVAILABLE_TEXT)
+
+
+def _coupon_explicitly_rejected(evaluation: dict) -> bool:
+    """Productos rejected the coupon in this evaluation.
+
+    The published `POST /promociones/evaluar` response has no `coupon_applied`
+    field: a rejected coupon comes back with `reason`. `coupon_applied: false`
+    is still honoured for older payloads.
+    """
+    if "coupon_applied" in evaluation:
+        return evaluation.get("coupon_applied") is False
+    return bool(evaluation.get("reason"))
+
+
+def _coupon_rejection(with_coupon: dict, without_coupon: dict) -> str | None:
+    """Rejection reason for a coupon, or None when Productos applied it.
+
+    Productos answers 200 with `reason: null` both when the coupon wins and when
+    it is eligible but loses against a non-combinable automatic promotion; in
+    the second case the discount is the same as without the coupon.
+    """
+    if "coupon_applied" in with_coupon:
+        if with_coupon.get("coupon_applied"):
+            return None
+        return str(with_coupon.get("reason") or with_coupon.get("motivo") or "INEXISTENTE")
+    if with_coupon.get("reason"):
+        return str(with_coupon["reason"])
+    gained = (amount(with_coupon.get("discount_amount")) or Decimal("0")) - (
+        amount(without_coupon.get("discount_amount")) or Decimal("0")
+    )
+    return None if gained > 0 else "NO_COMBINABLE"
+
+
+def _coupon_rejection_text(motivo: str) -> str:
+    """Customer-facing text for a coupon rejection; never the raw code."""
+    code = motivo.upper()
+    if "MINIMO" in code or "MINIMUM" in code:
+        return "Tu compra no alcanza el monto mínimo de este cupón."
+    if "COMBINABLE" in code:
+        return (
+            "El cupón no aplica a los productos de tu carrito o no se combina "
+            "con la promoción que ya tienen."
+        )
+    if "PRODUCTO" in code or "ALCANCE" in code:
+        return "El cupón no aplica a los productos de tu carrito."
+    if "EXPIRADO" in code or "VIGENTE" in code:
+        return "El cupón no está vigente."
+    if "LIMITE" in code or "AGOTADO" in code:
+        return "El cupón ya no tiene usos disponibles para tu cuenta."
+    if "CANAL" in code:
+        return "El cupón no está disponible en este canal."
+    return "El cupón no es válido."
 
 
 def _cart_count_text(lines: int, total) -> str:

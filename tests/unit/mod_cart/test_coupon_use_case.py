@@ -90,6 +90,87 @@ async def test_rechaza_un_cupon_invalido_con_motivo():
 
     assert exc.value.code == "CUPON_INVALIDO"
     assert exc.value.data["motivo"] == "INEXISTENTE"
+    assert exc.value.detail == "El cupón no es válido."
+
+
+class _G6ContractCatalog(FakeCatalogPort):
+    """`POST /promociones/evaluar` exactly as Productos publishes it: no `coupon_applied`."""
+
+    def __init__(self, *, with_coupon: dict, auto_discount: str = "0.00") -> None:
+        super().__init__()
+        self._with_coupon = with_coupon
+        self._auto_discount = auto_discount
+
+    async def evaluate_promotions(self, lines, *, channel_id="CHATBOT", coupon_code=None,
+                                  customer_ref=None, correlation_id=None):
+        base = {"currency": "PEN", "original_amount": f"{PRECIO:.2f}"}
+        if coupon_code is None:
+            discount = self._auto_discount
+            return {**base, "discount_amount": discount,
+                    "result_amount": f"{PRECIO - float(discount):.2f}",
+                    "promotion_id": "promo-auto" if float(discount) else None, "reason": None}
+        return {**base, **self._with_coupon}
+
+
+def make_g6_use_case(catalog):
+    carts, items = FakeCarts(), FakeItems()
+    use_case = ManageCartUseCase(
+        carts, items, catalog, FakeInventoryPort({SKU: "DISPONIBLE"}),
+        FakeConversationContext(), FakeUow(), coupon_attempts=CouponAttempts(),
+    )
+    return use_case, carts, items
+
+
+@pytest.mark.asyncio
+async def test_contrato_g6_aplica_el_cupon_sin_campo_coupon_applied():
+    catalog = _G6ContractCatalog(with_coupon={
+        "discount_amount": "14.00", "result_amount": f"{PRECIO - 14:.2f}",
+        "promotion_id": "promo-cupon", "reason": None,
+    })
+    use_case, carts, items = make_g6_use_case(catalog)
+    cart = await con_linea(carts, items)
+
+    resultado = await use_case.apply_coupon(caller(), None, codigo="CATALOGO10")
+
+    assert resultado["cupon"]["codigo"] == "CATALOGO10"
+    assert resultado["cupon"]["promocionId"] == "promo-cupon"
+    assert carts.rows[cart.id].coupon_code == "CATALOGO10"
+
+
+@pytest.mark.asyncio
+async def test_contrato_g6_cupon_que_pierde_contra_la_promocion_automatica():
+    # reason null and the same discount as without coupon: the automatic promotion won.
+    catalog = _G6ContractCatalog(auto_discount="41.99", with_coupon={
+        "discount_amount": "41.99", "result_amount": f"{PRECIO - 41.99:.2f}",
+        "promotion_id": "promo-auto", "reason": None,
+    })
+    use_case, carts, items = make_g6_use_case(catalog)
+    cart = await con_linea(carts, items)
+
+    with pytest.raises(CartError) as exc:
+        await use_case.apply_coupon(caller(), None, codigo="EQUIPAYENTRENA5")
+
+    assert exc.value.data["motivo"] == "NO_COMBINABLE"
+    assert "no se combina" in exc.value.detail
+    assert carts.rows[cart.id].coupon_code is None
+
+
+@pytest.mark.asyncio
+async def test_contrato_g6_rechazo_con_motivo_y_texto_para_el_cliente():
+    catalog = _G6ContractCatalog(with_coupon={
+        "discount_amount": "0.00", "result_amount": f"{PRECIO:.2f}",
+        "promotion_id": None, "reason": "MONTO_MINIMO_NO_ALCANZADO",
+    })
+    use_case, carts, items = make_g6_use_case(catalog)
+    await con_linea(carts, items)
+
+    with pytest.raises(CartError) as exc:
+        await use_case.apply_coupon(caller(), None, codigo="ENTRENA5")
+
+    assert exc.value.code == "CUPON_INVALIDO"
+    assert exc.value.data["motivo"] == "MONTO_MINIMO_NO_ALCANZADO"
+    assert exc.value.detail == "Tu compra no alcanza el monto mínimo de este cupón."
+    assert "MONTO" not in exc.value.detail
 
 
 @pytest.mark.asyncio
