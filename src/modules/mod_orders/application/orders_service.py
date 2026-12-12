@@ -264,10 +264,12 @@ class OrdersService:
                 motivoAnulacion=reason,
                 reembolso=refund,
             )
-        # Ventas is the source of truth. Despacho only adds detail once the
-        # order is actually dispatched (or delivered); a paid order still in
-        # preparation must not show a synthetic "on the way" milestone.
-        if estado not in {"DESPACHADO", "ENTREGADO"}:
+        # Ventas is the commercial source of truth, but Despacho may already have
+        # a real dispatch (PENDIENTE_ASIGNACION, ASIGNADO, EN_CAMINO...) while
+        # Ventas still says PAGADO/EN_PREPARACION because its state event is
+        # delayed. Query Despacho for those states too; only unpaid or cancelled
+        # orders skip it. A 404 keeps the Ventas fallback.
+        if estado in {"", "CREADO", "ANULADO"}:
             return fallback
         if self._dispatch is None:
             return fallback

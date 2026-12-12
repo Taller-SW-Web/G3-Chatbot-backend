@@ -206,10 +206,45 @@ class PaidSales(G5ShapeSales):
         return order
 
 
-def test_tracking_does_not_use_dispatch_before_despachado():
+def test_tracking_uses_dispatch_for_a_paid_order_still_in_preparation():
     service = OrdersService(
         notifications=None,
         sales_client=PaidSales(),
+        dispatch=FakeDispatch(
+            {
+                "pedidoId": "PED-2026-00001",
+                "estado": "PENDIENTE_ASIGNACION",
+                "estadoEtiqueta": "En centro de despacho",
+                "hitos": [
+                    {
+                        "etiqueta": "Recibido en centro de despacho",
+                        "fecha": "2026-11-11T10:00:00-05:00",
+                        "completado": True,
+                    }
+                ],
+            }
+        ),
+    )
+
+    async def run():
+        return await service.get_order_tracking(
+            "11111111-1111-1111-1111-111111111111",
+            "PED-2026-00001",
+            holder_token="token",
+        )
+
+    result = anyio.run(run)
+    # G2 already has a real dispatch; Ventas has not caught up yet.
+    assert result["estado"] == "PENDIENTE_ASIGNACION"
+    assert result["estadoEtiqueta"] == "En centro de despacho"
+    assert result["detalleDisponible"] is True
+    assert result["hitos"][0]["etiqueta"] == "Recibido en centro de despacho"
+
+
+def test_tracking_does_not_use_dispatch_for_an_unpaid_order():
+    service = OrdersService(
+        notifications=None,
+        sales_client=CreatedSales(),
         dispatch=FakeDispatch(
             {
                 "pedidoId": "PED-2026-00001",
@@ -227,10 +262,57 @@ def test_tracking_does_not_use_dispatch_before_despachado():
         )
 
     result = anyio.run(run)
-    assert result["estado"] == "PAGADO"
-    assert result["estadoEtiqueta"] == "Pago confirmado"
+    assert result["estado"] == "CREADO"
     assert result["detalleDisponible"] is False
     assert result["hitos"] == []
+
+
+class CreatedSales(G5ShapeSales):
+    async def get_customer_order(self, order_id, holder_token, *, correlation_id=None):
+        order = await super().get_customer_order(order_id, holder_token)
+        order["estado"] = "CREADO"
+        return order
+
+
+class PreparingSales(G5ShapeSales):
+    async def get_customer_order(self, order_id, holder_token, *, correlation_id=None):
+        order = await super().get_customer_order(order_id, holder_token)
+        order["estado"] = "EN_PREPARACION"
+        return order
+
+
+def test_tracking_uses_dispatch_when_ventas_still_says_en_preparacion():
+    service = OrdersService(
+        notifications=None,
+        sales_client=PreparingSales(),
+        dispatch=FakeDispatch(
+            {
+                "pedidoId": "PED-2026-00001",
+                "estado": "ASIGNADO",
+                "estadoEtiqueta": "Asignado a repartidor",
+                "hitos": [
+                    {
+                        "etiqueta": "Asignado a repartidor",
+                        "fecha": "2026-11-11T14:30:00-05:00",
+                        "completado": True,
+                    }
+                ],
+            }
+        ),
+    )
+
+    async def run():
+        return await service.get_order_tracking(
+            "11111111-1111-1111-1111-111111111111",
+            "PED-2026-00001",
+            holder_token="token",
+        )
+
+    result = anyio.run(run)
+    assert result["estado"] == "ASIGNADO"
+    assert result["estadoEtiqueta"] == "Asignado a repartidor"
+    assert result["detalleDisponible"] is True
+    assert result["hitos"][0]["etiqueta"] == "Asignado a repartidor"
 
 
 class CancelledSales(G5ShapeSales):
