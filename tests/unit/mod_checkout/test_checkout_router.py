@@ -81,13 +81,13 @@ async def test_post_checkout_creates_session_201(test_app, mock_service, custome
         total=120.0,
         payment_attempts=0,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
-        idempotency_key="idemp-1",
+        idempotency_key="11111111-1111-4111-8111-111111111111",
     )
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
         res = await client.post(
             "/api/v1/checkout",
-            headers={"Idempotency-Key": "idemp-1"},
+            headers={"Idempotency-Key": "11111111-1111-4111-8111-111111111111"},
             json=FRONTEND_PAYLOAD,
         )
         assert res.status_code == 201
@@ -118,12 +118,12 @@ async def test_post_checkout_returns_aviso_direccion_without_blocking(test_app, 
         total=120.0,
         payment_attempts=0,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
-        idempotency_key="idemp-addr",
+        idempotency_key="22222222-2222-4222-8222-222222222222",
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
         res = await client.post(
             "/api/v1/checkout",
-            headers={"Idempotency-Key": "idemp-addr"},
+            headers={"Idempotency-Key": "22222222-2222-4222-8222-222222222222"},
             json={**FRONTEND_PAYLOAD, "guardarDireccion": True},
         )
     assert res.status_code == 201
@@ -146,7 +146,7 @@ async def test_post_checkout_rejects_client_amounts_with_validacion(
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
         res = await client.post(
             "/api/v1/checkout",
-            headers={"Idempotency-Key": "idemp-forged"},
+            headers={"Idempotency-Key": "33333333-3333-4333-8333-333333333333"},
             json={**FRONTEND_PAYLOAD, field: value},
         )
     assert res.status_code == 400
@@ -172,7 +172,7 @@ async def test_post_checkout_stale_cart_returns_409_with_summary(test_app, mock_
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
         res = await client.post(
             "/api/v1/checkout",
-            headers={"Idempotency-Key": "idemp-stale"},
+            headers={"Idempotency-Key": "44444444-4444-4444-8444-444444444444"},
             json=FRONTEND_PAYLOAD,
         )
     assert res.status_code == 409
@@ -198,7 +198,7 @@ async def test_post_checkout_contract_errors_use_problem_json(test_app, mock_ser
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
         res = await client.post(
             "/api/v1/checkout",
-            headers={"Idempotency-Key": "idemp-error"},
+            headers={"Idempotency-Key": "55555555-5555-4555-8555-555555555555"},
             json={"contacto": "invalid"} if code == "DATO_INVALIDO" else FRONTEND_PAYLOAD,
         )
     assert res.status_code == status
@@ -224,7 +224,7 @@ async def test_post_checkout_sales_timeout_includes_recoverable_ids(test_app, mo
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
         res = await client.post(
             "/api/v1/checkout",
-            headers={"Idempotency-Key": "idemp-timeout"},
+            headers={"Idempotency-Key": "66666666-6666-4666-8666-666666666666"},
             json=FRONTEND_PAYLOAD,
         )
     assert res.status_code == 503
@@ -387,6 +387,33 @@ async def test_process_payment_response_derives_resultado_from_attempt(test_app,
             json={"numeroTarjeta": "4111", "titular": "A B", "vencimiento": "12/28", "cvv": "123"},
         )
     assert res.json()["resultado"] == "RECHAZADO"
+
+
+@pytest.mark.asyncio
+async def test_create_checkout_rejects_non_uuid_idempotency_key(test_app, mock_service):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
+        res = await client.post(
+            "/api/v1/checkout",
+            headers={"Idempotency-Key": "idemp-1"},
+            json=FRONTEND_PAYLOAD,
+        )
+    assert res.status_code == 400
+    assert res.json()["code"] == "VALIDACION"
+    assert res.json()["campo"] == "Idempotency-Key"
+    mock_service.create_checkout.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_checkout_rejects_uuid_v1_idempotency_key(test_app, mock_service):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://test") as client:
+        res = await client.post(
+            "/api/v1/checkout",
+            headers={"Idempotency-Key": "6ba7b810-9dad-11d1-80b4-00c04fd430c8"},
+            json=FRONTEND_PAYLOAD,
+        )
+    assert res.status_code == 400
+    assert res.json()["code"] == "VALIDACION"
+    mock_service.create_checkout.assert_not_awaited()
 
 
 @pytest.mark.asyncio
