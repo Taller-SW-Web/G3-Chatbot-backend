@@ -14,7 +14,7 @@ from src.shared.domain.module_errors import ModuleRequestError, ModuleUnavailabl
 logger = logging.getLogger(__name__)
 
 # Leaves two seconds for HTTP serialization within the frontend 12 s ceiling.
-OFFERS_BUDGET_SECONDS = 10.0
+OFFERS_BUDGET_SECONDS = 14.0
 
 def _is_provider_error(exc):
     """True for upstream/provider failures; programming errors are not provider errors."""
