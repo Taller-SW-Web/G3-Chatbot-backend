@@ -696,3 +696,44 @@ async def test_add_logs_inventory_failures_with_module_status_and_correlation(ca
     assert "status=503" in message
     assert "code=MODULO_NO_DISPONIBLE" in message
     assert f"correlation_id={correlation_id}" in message
+
+
+@pytest.mark.asyncio
+async def test_insufficient_stock_explains_without_quantities():
+    """#391: Spanish customer text, no stock count, offers fewer units."""
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+
+    async def insufficient(lines, **_):
+        return [{"sku": line["sku"], "requested_quantity": line["quantity"],
+                 "result": "INSUFICIENTE"} for line in lines]
+
+    cart_uc._inventory.verify_quantities = insufficient
+    with pytest.raises(CartError) as error:
+        await cart_uc.add(make_caller(), CONVERSATION_ID,
+                          sku="NIK-REV7-42-NEG", quantity=5)
+    assert error.value.code == "STOCK_INSUFICIENTE"
+    assert error.value.detail == (
+        "No hay stock suficiente para 5 unidades. No podemos ver cuántas quedan; "
+        "prueba con menos unidades.")
+    assert error.value.data == {"cantidad_solicitada": 5}
+    assert "sku" not in error.value.detail
+
+    with pytest.raises(CartError) as single:
+        await cart_uc.add(make_caller(), CONVERSATION_ID,
+                          sku="NIK-REV7-42-NEG", quantity=1)
+    assert single.value.detail == "No hay stock suficiente para agregar este producto ahora."
+
+
+@pytest.mark.asyncio
+async def test_quantity_over_cap_explains_the_limit():
+    """#391: asking for 11 states the 10-unit cap before any stock check."""
+    cart_uc, conversations = make_cart_use_case({"NIK-REV7-42-NEG": "DISPONIBLE"})
+    owned(cart_uc, conversations)
+    with pytest.raises(CartError) as error:
+        await cart_uc.add(make_caller(), CONVERSATION_ID,
+                          sku="NIK-REV7-42-NEG", quantity=11)
+    assert error.value.code == "LIMITE_CANTIDAD"
+    assert error.value.detail == "El máximo por producto es 10 unidades."
+    assert error.value.data == {"cantidad_solicitada": 11, "cantidad_maxima": 10}
+

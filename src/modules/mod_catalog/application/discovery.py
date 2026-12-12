@@ -316,5 +316,6 @@ class DiscoveryMixin:
             return []
         for index, row in enumerate(picks, 1):
             row["ref"] = index
-        return [block("CARRUSEL_PRODUCTOS", {"variant": "cross_sell", "titulo": "¿Te interesa complementarlo?", "productos": picks}),
-                block("ACCIONES_RAPIDAS", {"acciones": [{"id": "SILENCIAR_COMPLEMENTOS", "etiqueta": "No, gracias", "payload": {}}]})]
+        # No "No, gracias" chip (#389): the customer just keeps chatting. Saying
+        # "no, gracias" still silences complements (SPEC-07 Req. 3, silenciar_complementos).
+        return [block("CARRUSEL_PRODUCTOS", {"variant": "cross_sell", "titulo": "¿Te interesa complementarlo?", "productos": picks})]
