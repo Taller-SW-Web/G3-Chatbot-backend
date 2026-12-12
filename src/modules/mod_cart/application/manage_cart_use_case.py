@@ -1104,12 +1104,15 @@ class ManageCartUseCase:
         """Offers/promotions (without coupon) plus the coupon's own savings.
 
         The entries add up to the single discount Productos computed with the
-        coupon, so `total` does not move. If the coupon adds nothing, or the
-        figures are inconsistent, the single entry is kept as the coupon.
+        coupon, so `total` does not move. If the coupon adds nothing, only the
+        promotions/offers remain. If the figures are inconsistent, the single
+        entry is kept as the coupon.
         """
         gained = _coupon_savings(evaluation, sin_cupon)
         base = self._totals.calculate(priced, evaluation=sin_cupon, promotion_names=names)
-        if gained <= 0 or base.discount_total + gained != totals.discount_total:
+        if gained <= 0:
+            return dataclasses.replace(totals, discounts=base.discounts)
+        if base.discount_total + gained != totals.discount_total:
             single = tuple(
                 {**d, "name": coupon_name, "tipo": "CUPON"} for d in totals.discounts
             )

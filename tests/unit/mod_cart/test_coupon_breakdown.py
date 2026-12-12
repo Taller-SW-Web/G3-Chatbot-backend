@@ -76,6 +76,25 @@ async def test_sin_cupon_las_entradas_son_promocion_y_la_oferta_se_llama_ofertas
 
 
 @pytest.mark.asyncio
+async def test_cupon_que_no_suma_nada_deja_solo_las_promociones():
+    catalog = _G6ContractCatalog(auto_discount=OFERTA, with_coupon={
+        "discount_amount": OFERTA, "result_amount": f"{PRECIO - float(OFERTA):.2f}",
+        "promotion_id": "promo-auto", "reason": None,
+    })
+    use_case, carts, items = _use_case(catalog)
+    cart = await con_linea(carts, items)
+    await carts.set_coupon(cart.id, "CATALOGO10")
+
+    vista = await use_case.view(caller(), None)
+
+    datos = vista["bloques"][0]["datos"]
+    assert datos["descuentos"] == [
+        {"nombre": "Ofertas", "monto": float(OFERTA), "tipo": "PROMOCION"},
+    ]
+    assert all(d["tipo"] != "CUPON" for d in datos["descuentos"])
+
+
+@pytest.mark.asyncio
 async def test_si_falla_la_evaluacion_sin_cupon_queda_una_sola_entrada_de_cupon():
     catalog = _catalog_con_oferta_y_cupon()
     original = catalog.evaluate_promotions
