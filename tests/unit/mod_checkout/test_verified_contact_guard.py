@@ -115,6 +115,18 @@ async def test_profile_email_lets_the_checkout_continue_without_a_phone_otp():
     row = await use_case.create_checkout(payload())
     assert row.customer_id == CUSTOMER
     assert row.summary["contacto"]["email"] == PROFILE_EMAIL
+    # G2 requires the delivery phone: it travels even when the e-mail is verified.
+    assert row.summary["contacto"]["telefono"] == PHONE
+
+
+@pytest.mark.asyncio
+async def test_profile_email_without_phone_blocks_with_a_delivery_message():
+    use_case = build(profile={"correo": PROFILE_EMAIL})
+    with pytest.raises(CheckoutError) as exc:
+        await use_case.create_checkout(payload())
+    assert exc.value.code == "CONTACTO_NO_VERIFICADO"
+    assert exc.value.extra["motivo"] == "SIN_TELEFONO_ENTREGA"
+    assert "teléfono" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -123,6 +135,7 @@ async def test_without_profile_email_a_locally_verified_phone_is_enough():
     row = await use_case.create_checkout(payload())
     assert row.customer_id == CUSTOMER
     assert "email" not in row.summary["contacto"]
+    assert row.summary["contacto"]["telefono"] == PHONE
 
 
 @pytest.mark.asyncio
@@ -178,6 +191,7 @@ async def test_payload_email_is_dropped_when_the_profile_has_no_email():
     row = await use_case.create_checkout(payload(email="otro@example.com"))
     assert row.customer_id == CUSTOMER
     assert "email" not in row.summary["contacto"]
+    assert row.summary["contacto"]["telefono"] == PHONE
 
 
 @pytest.mark.asyncio
